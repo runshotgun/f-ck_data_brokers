@@ -198,6 +198,35 @@ class InboxTests(FdbCase):
         self.assertEqual([item['kind'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], ['unconfirmed'])
         self.assertEqual(request['state'], 'sent')
 
+    def test_a_thread_that_names_the_letters_of_two_requests_counts_for_neither(self):
+        # A contractor that handles two of your requests can answer one in a thread that also holds the other. Which one
+        # it means is not known, so neither is closed, whatever order the requests are stored in.
+        first, second = self.sent_request('california'), self.sent_request('california')
+        first['sent_ids'], second['sent_ids'] = ['<letter-a@example.com>'], ['<letter-b@example.com>']
+        thread = {'In-Reply-To': '<letter-b@example.com>', 'References': '<letter-a@example.com> <letter-b@example.com>'}
+        for order in (list(self.state['requests']), list(reversed(self.state['requests']))):
+            with self.subTest(order=order):
+                self.state['requests'] = {ref: self.state['requests'][ref] for ref in order}
+                self.state.pop('read', None)
+                sent = {ref: self.state['requests'][ref] for ref in order}
+                self.assertEqual(inbound.answered_ref(sent, thread['In-Reply-To'], thread['References']), '')
+                self.assertEqual(inbound.answered_ref(sent, '<letter-b@example.com>'), second['ref'])
+                box = {b'1': self.raw_mail('agent@contractor.example', 'Your data', 'We have deleted it.', '<t1@contractor.example>', headers=thread)}
+                Mailbox, _ = self.imap_server({first['ref']: box})
+                os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+                self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
+                self.assertEqual((first['state'], second['state']), ('sent', 'sent'))
+
+    def test_the_reference_in_the_subject_wins_over_the_thread(self):
+        first, second = self.sent_request('california'), self.sent_request('california')
+        second['sent_ids'] = ['<letter-b@example.com>']
+        sender = 'privacy@' + self.state['brokers'][first['broker']]['email'].split('@')[1]
+        box = {b'1': self.raw_mail(sender, 'Re: ' + first['subject'], 'We have deleted it.', '<t1@broker.example>', headers={'In-Reply-To': '<letter-b@example.com>'})}
+        Mailbox, _ = self.imap_server({first['ref']: box})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        self.assertEqual([item['ref'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], [first['ref']])
+        self.assertEqual((first['state'], second['state']), ('done', 'sent'))
+
     def test_a_thread_id_is_matched_only_whole(self):
         self.assertEqual(inbound.thread_ids('<A@Example.com> junk <b@example.com>', None), {'a@example.com', 'b@example.com'})
         self.assertFalse(inbound.answers_letter({'sent_ids': ['<one@example.com>']}, inbound.thread_ids('<xone@example.com>')))

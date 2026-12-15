@@ -105,6 +105,15 @@ def answers_letter(request, ids):
     return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
 
 
+def answered_ref(sent, *values):
+    """The request a mail answers, by the letters its In-Reply-To and References lines name. Both mail passes use this one
+    rule. A thread that names the letters of two requests could be about either, so it names none: the mail is then
+    judged by its subject, its sender and its text, as any other mail."""
+    ids = thread_ids(*values)
+    hits = [ref for ref, request in sent.items() if answers_letter(request, ids)]
+    return hits[0] if len(hits) == 1 else ''
+
+
 def fails_sender_checks(message):
     """Whether your mail provider found that a mail does not come from the domain it names. A provider writes what its
     checks found (SPF, DKIM, DMARC) at the top of each mail it takes in; only that top line is its own, a sender can add
@@ -168,7 +177,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
             ref, how = fallback, 'domain'
     # A reply in the thread of a letter is about that letter, whatever its subject and wherever it comes from. A reference
     # in the subject is the sender's own choice, so it is kept when the two differ.
-    answered = next((r for r, request in sent.items() if answers_letter(request, thread_ids(message['In-Reply-To'], message['References']))), '')
+    answered = answered_ref(sent, message['In-Reply-To'], message['References'])
     if answered and how != 'subject':
         ref = answered
     threaded = bool(ref) and ref == answered
@@ -193,9 +202,11 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
     # A receipt from the broker's own domain, while this is the only open request there, is recorded even when it does not
-    # name the request: many brokers open a new ticket with no reference. It changes nothing but "acknowledged", so a
-    # receipt about something else costs nothing. Anything else from the domain is still left for you to read.
-    receipt = how == 'domain' and not bounce and replies.classify(replies.without_our_words(text, replies.our_letters(state, sent[ref])), state.get('learned', ())) == 'received'
+    # name the request: many brokers open a new ticket with no reference. Only while the letter is out and waiting
+    # (sent, acknowledged), where it changes nothing but "acknowledged"; a letter not sent yet, such as one redrafted to a
+    # new address earlier in this run, is never recorded as sent by it. It reads the text the reply rules read.
+    receipt = (how == 'domain' and not bounce and sent[ref]['state'] in ('sent', 'acknowledged')
+               and replies.classify(replies.without_our_words(text[:replies.READ_LIMIT], replies.our_letters(state, sent[ref])), state.get('learned', ())) == 'received')
     if how == 'domain' and ref not in full and not threaded and not receipt and not (bounce and carries_sent_id(sent[ref], full)):
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
@@ -279,8 +290,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         ref = next((r for r in re.findall(r'req-[0-9a-f]{8}', str(subject).lower()) if r in sent), None)
         if ref:
             return ref, 'subject', None
-        ids = thread_ids(thread)  # a reply whose subject they changed still names the letter it answers
-        ref = next((r for r, request in sent.items() if answers_letter(request, ids)), None)
+        ref = answered_ref(sent, thread)  # a reply whose subject they changed still names the letter it answers
         if ref:
             return ref, 'thread', None
         refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]

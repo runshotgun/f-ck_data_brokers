@@ -217,6 +217,27 @@ class HardeningTests(FdbCase):
         self.assertTrue(self.mcp('fdb_setup', name='Avery Exampleton', email='avery@example.com', place='california', alias_domain='collector.example.net')[0])
         self.assertNotIn('alias_domain', self.state['profile'])
 
+    def test_a_receipt_without_the_reference_never_records_a_letter_not_sent_yet_as_sent(self):
+        # They give a new address, so the letter is redrafted to it and waits on the send page. A receipt from their domain
+        # later in the same run may be about anything; it must not mark the new letter as sent and take it off the queue.
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        moved = replies.read_reply(self.state, request['ref'], 'This mailbox is not monitored. Please write to privacy-team@' + domain + ' instead.')
+        self.assertEqual((moved['kind'], request['state']), ('moved', 'draft'))
+        found = self.read(request, 'domain', mail('support@' + domain, 'Ticket opened', 'We have received your request. Ticket 77AB12.'))
+        self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'draft'))
+        self.assertNotIn('their_ref', request)
+
+    def test_the_receipt_check_reads_the_text_the_reply_rules_read(self):
+        # The subject and the start of the body are what the rules read; a receipt beyond that is not seen by either.
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        subject = 'Update on your account with us, from our customer care team'
+        phrase = ' We have received your privacy request.'
+        body = 'x' * (replies.READ_LIMIT - len(phrase) - 2) + phrase
+        found = self.read(request, 'domain', mail('privacy@' + domain, subject, body))
+        self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'sent'))
+
     def test_a_receipt_from_the_brokers_domain_without_the_reference_is_recorded_and_nothing_else_is(self):
         # Many brokers open a new ticket for a letter, with their own subject and no reference. A receipt changes nothing
         # but "acknowledged"; any other answer from the domain may be about something else and is left for the person.
