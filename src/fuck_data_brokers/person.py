@@ -28,7 +28,8 @@ def set_profile(state, name, email, city, region, country, place, email2='', rep
               (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.'),
               (not plus_tag or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,29}', plus_tag), 'The plus word takes only letters, digits and dashes, such as privacy.'),
               (not plus_tag or '+' not in email.split('@')[0], 'Give your address without a plus part; the tool adds one for each broker.'),
-              (not (plus_tag and alias_domain), 'Use either your own catch-all domain or a plus word, not both.')]
+              (not (plus_tag and alias_domain), 'Use either your own catch-all domain or a plus word, not both.'),
+              (not (plus_tag and state.get('simplelogin')), 'SimpleLogin sends your letters; turn it off (setup --simplelogin off) before you set a plus word.')]
     if not all(fine for fine, _ in checks):
         raise errors.Oops(next(why for fine, why in checks if not fine))
     state['profile'] = {'name': name, **({'other_names': other_names} if other_names else {}), 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), **({'plus_tag': plus_tag} if plus_tag else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}

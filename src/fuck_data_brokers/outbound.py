@@ -94,6 +94,16 @@ def write_draft(profile, to, subject, body, ref, label):
     return str(path)
 
 
+def draft_sending(path):
+    """The From and Reply-To addresses of a draft file ('' when it has no Reply-To), or None when it cannot be read."""
+    try:
+        with open(path, 'rb') as draft:
+            message = email.message_from_binary_file(draft, policy=email.policy.default)
+        return str(message['From'] or ''), str(message['Reply-To'] or '')
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def ready_message(profile, item, copy=False):
     message = make_email({**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': item.get('sender')}, item['to'], item['subject'], item['body'])
     if copy and message['From'] != profile['email']:

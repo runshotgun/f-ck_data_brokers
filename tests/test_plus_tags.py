@@ -24,6 +24,11 @@ class PlusTagTests(FdbCase):
         broker = self.state['brokers'][request['broker']]
         return request, broker, 'avery+' + person.broker_words(broker) + '@example.com'
 
+    @staticmethod
+    def signed(domain, how='dkim=pass header.i=@'):
+        """The line a mail provider writes at the top of a mail it took in, here saying the broker's domain signed it."""
+        return {'Authentication-Results': 'mx.example.com; ' + how + domain + '; spf=pass smtp.mailfrom=' + domain}
+
     def read(self, request, box):
         Mailbox, calls = self.imap_server({request['ref']: box})
         with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
@@ -72,7 +77,7 @@ class PlusTagTests(FdbCase):
     def test_a_reply_to_the_brokers_plus_address_from_its_own_domain_needs_no_reference(self):
         request, broker, tag = self.tagged_request()
         domain = broker['email'].split('@')[1]
-        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We found no records matching your details.', '<r1@x>', headers={'To': tag})})
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We found no records matching your details.', '<r1@x>', headers={'To': tag, **self.signed(domain)})})
         self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'no_record')])
         self.assertEqual(request['state'], 'no_record')
 
@@ -93,7 +98,7 @@ class PlusTagTests(FdbCase):
     def test_mail_to_the_sending_address_from_the_brokers_domain_names_its_only_open_request(self):
         request, broker, _ = self.tagged_request()
         domain = broker['email'].split('@')[1]
-        found, _ = self.read(request, {b'1': self.raw_mail('support@' + domain, 'Ticket 4471', 'We have deleted your information.', '<r1@x>', headers={'To': 'Avery <avery+privacy@example.com>'})})
+        found, _ = self.read(request, {b'1': self.raw_mail('support@' + domain, 'Ticket 4471', 'We have deleted your information.', '<r1@x>', headers={'To': 'Avery <avery+privacy@example.com>', **self.signed(domain)})})
         self.assertEqual([item['kind'] for item in found], ['done'])
 
     def test_your_own_copy_from_a_plus_address_is_yours(self):
@@ -105,7 +110,7 @@ class PlusTagTests(FdbCase):
     def test_gmail_and_graph_give_the_recipients(self):
         request, broker, tag = self.tagged_request()
         domain = broker['email'].split('@')[1]
-        raw = ('From: privacy@' + domain + '\r\nTo: ' + tag + '\r\nSubject: Your data\r\nMessage-ID: <reply>\r\n\r\nWe have deleted your record.').encode()
+        raw = ('Authentication-Results: ' + self.signed(domain)['Authentication-Results'] + '\r\nFrom: privacy@' + domain + '\r\nTo: ' + tag + '\r\nSubject: Your data\r\nMessage-ID: <reply>\r\n\r\nWe have deleted your record.').encode()
         mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
         head = {'internalDate': '1780000000000', 'payload': {'headers': [
             {'name': 'From', 'value': 'privacy@' + domain}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
@@ -123,3 +128,72 @@ class PlusTagTests(FdbCase):
                 mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': [meta]}, raw.replace(b'<reply>', b'<reply2>')]):
             self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
         self.assertEqual(request['state'], 'done')
+
+    def test_a_tag_match_needs_the_brokers_signature_not_only_its_from_line(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        forged = {'Authentication-Results': 'mx.example.com; spf=pass smtp.mailfrom=elsewhere.example; dmarc=none header.from=' + domain}
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag, **forged})})
+        self.assertEqual([item['kind'] for item in found], ['unconfirmed'])
+        self.assertEqual(request['state'], 'sent')
+        self.state['read'] = []
+        found, _ = self.read(request, {b'2': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r2@x>', headers={'To': tag, **self.signed(domain, 'dmarc=pass (p=NONE) header.from=')})})
+        self.assertEqual([item['kind'] for item in found], ['done'], 'DMARC aligned with the From domain is enough')
+
+    def test_plus_addresses_count_only_with_a_plus_word_and_only_as_mailboxes(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        for name, to, word in (('no plus word set: an alias used before for an account', tag, None),
+                               ('the address is only in the display name', '"' + tag + '" <avery@example.com>', 'privacy')):
+            with self.subTest(name):
+                self.state['read'], request['state'] = [], 'sent'
+                self.state['profile'].pop('plus_tag', None)
+                self.state['profile'].update({'plus_tag': word} if word else {})
+                found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': to, **self.signed(domain)})})
+                self.assertEqual([item['kind'] for item in found], ['unconfirmed'], 'the upstream domain rule')
+                self.assertEqual(request['state'], 'sent')
+
+    def test_a_later_request_to_the_same_broker_takes_the_tag_match(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        old = dict(request, ref='req-0000aaaa', state='done')  # the one answered 180 days ago, asked again since
+        self.state['requests'][old['ref']] = old
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag, **self.signed(domain)})})
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'done')])
+
+    def test_a_plus_word_that_is_also_a_broker_name_still_finds_the_other_brokers_reply(self):
+        self.person()
+        first, second = tracker.prepare(self.state, 2)
+        tracker.mark_sent(self.state, [first['ref'], second['ref']])
+        words = person.broker_words(self.state['brokers'][first['broker']])
+        domain = self.state['brokers'][second['broker']]['email'].split('@')[1]
+        self.assertNotEqual(domain, self.state['brokers'][first['broker']]['email'].split('@')[1])
+        self.state['profile']['plus_tag'] = words
+        found, _ = self.read(first, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': 'avery+' + words + '@example.com', **self.signed(domain)})})
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(second['ref'], 'done')])
+
+    def test_your_own_configured_plus_address_stays_yours(self):
+        self.assertTrue(inbound.yours({'email': 'avery@example.net'}, {'avery+old@example.com'}, 'avery+old@example.com'))
+
+    def test_a_new_plus_word_rewrites_the_draft_from_line(self):
+        self.person()
+        self.state['profile']['plus_tag'] = 'privacy'
+        request = tracker.prepare(self.state, 1)[0]
+        self.state['profile']['plus_tag'] = 'removal'
+        self.assertEqual(tracker.redraft(self.state), [request['ref']])
+        draft = email.message_from_bytes(Path(request['draft']).read_bytes(), policy=email.policy.default)
+        self.assertEqual(draft['From'], 'avery+removal@example.com')
+        self.assertEqual(tracker.redraft(self.state), [], 'written once')
+
+    def test_a_plus_word_is_refused_while_simplelogin_sends(self):
+        self.person()
+        self.state['simplelogin'] = {'mailbox': 'avery@example.com', 'choice': 'auto'}
+        with self.assertRaises(errors.Oops):
+            person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', '', '', '', 'california', plus_tag='privacy')
+
+    def test_the_send_page_gives_the_reply_address(self):
+        self.person()
+        self.state['profile']['plus_tag'] = 'privacy'
+        request = tracker.prepare(self.state, 1)[0]
+        reply_to = 'avery+' + person.broker_words(self.state['brokers'][request['broker']]) + '@example.com'
+        self.assertIn('Reply-To:</b> ' + reply_to, Path(pages.write_send_page(self.state)).read_text(encoding='utf-8'))

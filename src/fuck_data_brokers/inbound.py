@@ -122,9 +122,11 @@ def unplussed(address):
 
 
 def plus_words(mine, recipients):
-    """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com."""
+    """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com.
+    Display names and comments ("you+spokeo@example.com" <you@example.com>) are left out: only mailboxes count."""
     found = set()
-    for address in re.findall(r'[^\s<>,;:"()]+@[^\s<>,;:"()]+', str(recipients or '').lower()):
+    plain = re.sub(r'"(?:[^"\\]|\\.)*"|\([^()]*\)', ' ', str(recipients or '').lower())
+    for address in re.findall(r'[^\s<>,;:"()]+@[^\s<>,;:"()]+', plain):
         local, domain = address.rsplit('@', 1)
         if '+' in local and unplussed(address) in mine:
             found.add(local.split('+', 1)[1])
@@ -147,6 +149,18 @@ def fails_sender_checks(message):
     lines = message.get_all('Authentication-Results') or []
     top = ' '.join(str(lines[0]).lower().split()) if lines else ''
     return bool(re.search(r'\bdmarc=fail\b', top) or re.search(r'\bspf=(?:fail|softfail)\b', top) and not re.search(r'\bdkim=pass\b', top))
+
+
+def signed_by(message, home):
+    """Whether your mail provider's own top Authentication-Results line says the mail is signed by the broker's domain:
+    DKIM passed for it, or DMARC passed with it as the From domain. SPF alone checks only the envelope, which a sender
+    picks freely, so a From line with nothing aligned behind it proves nothing."""
+    lines = message.get_all('Authentication-Results') or []
+    for part in (str(lines[0]).lower().split(';') if lines else ()):
+        found = re.match(r'\s*(?:dkim|dmarc)=pass\b.*?\bheader\.(?:d|i|from)=@?([a-z0-9.-]+)', ' '.join(part.split()))
+        if found and under(found.group(1).rstrip('.'), home):
+            return True
+    return False
 
 
 def believed_bounce(profile, request, broker, sender, full, forged=False):
@@ -186,7 +200,7 @@ def unreadable(state, sent, seen, ref, raw, problem):
 def yours(profile, mine, sender):
     """Mail you sent: from one of your addresses (also with a plus word), or your own copy of a letter sent from a
     per-broker address."""
-    return unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
+    return sender in mine or unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
@@ -246,6 +260,11 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     # From the broker's own domain, or, where that domain is one anyone can sign up at, from the broker's own address only.
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
+    if how == 'tag' and theirs and not threaded and not signed_by(message, home or addresses.plain_domain(sender)):
+        # The plus word is easy to guess and a From line easy to write, so a tag match needs the domain's own signature.
+        return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
+                'meaning': 'Mail to the address you gave ' + broker['name'] + ' says it is from ' + sender + ', but your mail provider did not find it signed by that domain, so I changed nothing. '
+                           'Read it yourself; if you are sure it is theirs, paste it with "reply".'}
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
         return replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
@@ -314,15 +333,18 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             return ref, 'thread', None
         # Sent to the address of its own that a letter asked the broker to reply to (you+spokeo@). The word is easy to
         # guess, so the reply is acted on only from the broker's own domain or with the letter's ID (read_message).
-        words = plus_words(mine, recipients)
-        tagged = [r for r, request in sent.items() if person.broker_words(state['brokers'][request['broker']]) in words]
+        # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
+        # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
+        words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
+        tagged = [r for r, request in sent.items() if person.broker_words(state['brokers'][request['broker']]) in words - {profile.get('plus_tag')}]
+        tagged = [r for r in tagged if sent[r]['state'] not in CLOSED] or tagged
         if len(tagged) == 1:
             return tagged[0], 'tag', None
         refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
         if sender.split('@')[0] in DAEMONS:
             return None, 'bounce', refs[0] if len(refs) == 1 else None
         if len(refs) == 1:  # sent to the address letters go from (you+privacy@), it answers a letter of that broker
-            return refs[0], 'tag' if profile.get('plus_tag') in words else 'domain', None
+            return refs[0], 'tag' if profile.get('plus_tag') and profile['plus_tag'] in words else 'domain', None
 
     def consume(pick, raw):
         ref, how, fallback = pick
