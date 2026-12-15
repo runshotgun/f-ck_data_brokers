@@ -259,8 +259,11 @@ class FormCheckTests(FdbCase):
         for address in ("avery.o'connor@example.com", "avery.o'connor+privacy@example.com"):
             link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address, safe="'")
             self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
-        quoted = "Please use our privacy portal: 'https://broker1.example.com/request'."
-        self.assertEqual(formcheck.form_link(quoted, broker, irish), 'https://broker1.example.com/request', 'a closing quote is not part of the link')
+        # Review R18.1: the link kept ends at the quote that opened it; the address check still reads past that quote.
+        for quoted in ("'https://broker1.example.com/request'.", "'https://broker1.example.com/request'[1]."):
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + quoted, broker, irish), 'https://broker1.example.com/request', quoted)
+        inside = "'https://broker1.example.com/request?email=" + urllib.parse.quote("avery.o'connor@example.com", safe="'") + "'"
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + inside, broker, irish), '', 'a quoted link with your address')
         public = 'https://broker1.example.com/request?source=avery+portal&help=helpdesk%40gmail.com'
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + public, broker, gmail), public)
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')

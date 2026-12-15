@@ -83,19 +83,24 @@ def form_host_allowed(url, broker, vouched=''):
     return registered_domain(host) in their_domains(broker) or any(host == h or host.endswith('.' + h) for h in FORM_HOSTS)
 
 
-# A link in a reply. An apostrophe stays inside: JavaScript's encodeURIComponent leaves it in o'connor%40example.com,
-# and a link cut there would lose the address that makes it yours. One that only closes a quote is cut off at the end.
+# A link in a reply, read up to a space or a bracket. JavaScript's encodeURIComponent leaves an apostrophe in
+# o'connor%40example.com, so the address check reads all of it; the link kept ends at the quote that opened it.
 LINK = re.compile(r'https://[^\s"<>\])]+')
 
 
 def links(text):
-    """Each link in a text, with where it starts."""
-    return [(found.start(), found.group(0).rstrip('.,;:!?\'')) for found in LINK.finditer(text)]
+    """Each link in a text: where it starts, the link itself, and all the text it could carry your address in."""
+    found = []
+    for match in LINK.finditer(text):
+        whole = match.group(0)
+        url = whole.split("'", 1)[0] if text[match.start() - 1:match.start()] == "'" else whole
+        found.append((match.start(), url.rstrip('.,;:!?\''), whole))
+    return found
 
 
 def strangers_forms(text, broker):
     """Google Forms a reply links to that are not the broker's own, as far as anyone can tell: set aside, and named."""
-    found = (url for _, url in links(html.unescape(str(text))))
+    found = (url for _, url, _ in links(html.unescape(str(text))))
     return sorted({url for url in found if GOOGLE_FORMS.match(url) and not form_host_allowed(url, broker)})
 
 
@@ -114,8 +119,8 @@ def form_link(text, broker, profile, ref=''):
     exact = {v.strip().lower() for v in ','.join(filter(None, (profile.get(k) for k in ('email', 'email2', 'sender', 'mailbox')))).split(',') if '@' in v}
     mine = {person.mailbox_key(v) for v in exact}  # exact addresses are also found as plain text, as upstream did
     best, score = '', -1
-    for start, url in links(text):
-        levels = [urllib.parse.unquote(url)]
+    for start, url, whole in links(text):
+        levels = [urllib.parse.unquote(whole)]
         while len(levels) < 5 and urllib.parse.unquote(levels[-1]) != levels[-1]:  # a return link inside the link is encoded once more
             levels.append(urllib.parse.unquote(levels[-1]))
         plain = '\n'.join(levels).lower()  # each level is checked: a later decode can change the address itself
