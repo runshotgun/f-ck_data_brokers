@@ -312,8 +312,13 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         ref = answered_ref(sent, thread)  # a reply whose subject they changed still names the letter it answers
         if ref:
             return ref, 'thread', None
-        # Sent to the address of its own that a letter asked the broker to reply to (you+spokeo@): that names the request,
-        # and read_message only lists such mail unless the upstream rules (reference, thread) let it act.
+        refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
+        if sender.split('@')[0] in DAEMONS:
+            return None, 'bounce', refs[0] if len(refs) == 1 else None
+        if len(refs) == 1:
+            return refs[0], 'domain', None
+        # Last: sent to the address of its own that a letter asked the broker to reply to (you+spokeo@). That names the
+        # request when no upstream rule does (mail from a contractor's domain), and read_message only lists such mail.
         # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
         words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
@@ -324,11 +329,6 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         tagged = [r for r in tagged if sent[r]['state'] not in CLOSED] or tagged
         if len(tagged) == 1:
             return tagged[0], 'tag', None
-        refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
-        if sender.split('@')[0] in DAEMONS:
-            return None, 'bounce', refs[0] if len(refs) == 1 else None
-        if len(refs) == 1:
-            return refs[0], 'domain', None
 
     def consume(pick, raw):
         ref, how, fallback = pick

@@ -127,9 +127,10 @@ def do_plus(state, word):
     old = person.need_profile(state)
     keep = {key: old.get(key, '') for key in ('name', 'email', 'city', 'region', 'country', 'place', 'email2', 'alias_domain', 'other_names')}
     saved = person.set_profile(state, reply_only=old.get('reply_only') is True, plus_tag='' if word.strip() == '-' else word, **keep)
-    print('Letters go from ' + person.plus_address(saved, saved['plus_tag']) + '. Add it to your mail provider as a "send mail as" address, or the provider may '
-          'send from your plain address. Each broker is asked to reply to an address of its own, such as ' + person.plus_address(saved, 'spokeo') + '.'
-          if saved.get('plus_tag') else 'Plus addressing is off. Letters go from ' + saved['email'] + '.')
+    sender, reply_to = outbound.sending(person.for_broker(saved, {'name': 'Spokeo'}))
+    print(('Letters go from ' + sender + '. Add it to your mail provider as a "send mail as" address, or the provider may send from your plain address.'
+           if sender != saved['email'] else 'Your mail provider sends only from your own address, so letters go from ' + sender + '.') +
+          ' Each broker is asked to reply to an address of its own, such as ' + reply_to + '.' if reply_to else 'Plus addressing is off. Letters go from ' + saved['email'] + '.')
     rewritten = tracker.redraft(state)
     if rewritten:
         print(str(len(rewritten)) + ' letter' + 's' * (len(rewritten) != 1) + ' not sent yet now carry these details.')

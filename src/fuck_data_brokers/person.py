@@ -80,7 +80,7 @@ def for_broker(profile, broker):
     broker to reply to you+spokeo@: the provider files that in your own mailbox, and the reply names the broker."""
     if profile.get('plus_tag'):
         return {**profile, 'email': plus_address(profile, broker_tag(profile, broker)), 'sender': plus_address(profile, profile['plus_tag']),
-                'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}
+                'email2': ', '.join(lookup_emails(profile)), 'reply_only': True, 'mailbox': profile['email']}
     if not profile.get('alias_domain'):
         return profile
     return {**profile, 'email': broker_words(broker) + '@' + profile['alias_domain'], 'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}

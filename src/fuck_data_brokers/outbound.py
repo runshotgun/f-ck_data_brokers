@@ -76,9 +76,9 @@ class MailPolicy(email.policy.EmailPolicy):
 POLICY = MailPolicy()
 
 
-def make_email(profile, to, subject, body, cte=None):
+def make_email(profile, to, subject, body, cte=None, host=None):
     message = EmailMessage(policy=POLICY)
-    (message['From'], reply_to), message['To'], message['Subject'] = person.sending(profile), to, subject
+    (message['From'], reply_to), message['To'], message['Subject'] = sending(profile, host), to, subject
     if reply_to:  # a plus word: the letter goes from one address, and the broker's reply to one of its own
         message['Reply-To'] = reply_to
     message.set_content(body, cte=cte)
@@ -110,17 +110,31 @@ def draft_sending(path):
 MAILBOX_ONLY = ('microsoft.com', 'office365.com', 'outlook.com')
 
 
-def from_line(profile, sender, host):
-    """The From address a letter can go out with through `host`."""
-    host = str(host or '').lower().rstrip('.')
-    if sender and person.unplussed(sender) == profile['email'].lower() and any(host == d or host.endswith('.' + d) for d in MAILBOX_ONLY):
-        return profile['email']
-    return sender
+def sending_host(profile):
+    """The host your letters go out through: the mail API you set up, or your SMTP server."""
+    return {'graph': 'graph.microsoft.com', 'gmail': 'gmail.googleapis.com'}.get(mailsettings.load(profile).get('transport')) or smtp_host(profile)
 
 
-def ready_message(profile, item, copy=False, host=''):
-    sender = from_line(profile, item.get('sender'), host)
-    message = make_email({**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': sender}, item['to'], item['subject'], item['body'])
+def sending(profile, host=None):
+    """The From and Reply-To ('' for none) of a letter written with `profile` (person.for_broker's result) and sent
+    through `host` (by default your own sending host). Drafts, the send page, setup and sends all use it."""
+    sender, reply_to = person.sending(profile)
+    mailbox = profile.get('mailbox')
+    if reply_to and mailbox and person.unplussed(sender) == mailbox.lower():
+        if host is None:
+            try:
+                host = sending_host({**profile, 'email': mailbox})
+            except errors.Oops:  # mail settings that do not fit stop the send itself, with their own message
+                host = ''
+        host = str(host).lower().rstrip('.')
+        if any(host == d or host.endswith('.' + d) for d in MAILBOX_ONLY):
+            sender = mailbox
+    return sender, reply_to
+
+
+def ready_message(profile, item, copy=False, host=None):
+    mine = {**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': item.get('sender'), 'mailbox': profile['email']}
+    message = make_email(mine, item['to'], item['subject'], item['body'], host=host)
     if copy and message['From'] != profile['email']:
         message['Bcc'] = profile['email']  # SMTP does not file a copy in Sent
     message['Date'] = email.utils.formatdate()
