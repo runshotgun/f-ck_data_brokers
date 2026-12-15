@@ -7,7 +7,7 @@ import re
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-from . import errors, gmail, mailapi, mailsettings, prompts, vault
+from . import errors, gmail, mailapi, mailsettings, person, prompts, vault
 
 
 def form(host, path, fields):
@@ -56,6 +56,10 @@ class Graph:
         self.address = me.get('mail') or me.get('userPrincipalName')
 
     def send(self, message):
+        # Exchange Online takes mail at a plus address but never sends from one: the letter goes from the mailbox itself,
+        # and its Reply-To still names the broker's own address.
+        if message['From'] and str(message['From']).lower() != str(self.address).lower() and person.unplussed(message['From']) == str(self.address).lower():
+            message.replace_header('From', self.address)
         data = base64.b64encode(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         mailapi.request(self.host, '/v1.0/me/sendMail', {**self.headers, 'Content-Type': 'text/plain'},
                         data, expect=(202,), raw=True)
@@ -85,7 +89,7 @@ class Graph:
                 url = '/v1.0/me/messages/' + mailapi.message_id(item['id']) + '/$value'
                 # Graph gives the header lines only when they are asked for by name ($select); the thread and recipients are read from them.
                 lines = item.get('internetMessageHeaders')
-                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.header_values(lines, mailapi.THREAD), mailapi.header_values(lines, mailapi.RECIPIENTS),
+                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.header_values(lines, mailapi.THREAD), mailapi.header_values(lines, mailapi.RECIPIENTS, ', '),
                        lambda url=url: mailapi.request(self.host, url, self.headers, raw=True, limit=16 * 1024 * 1024))
             link = page.get('@odata.nextLink')
             if not link:

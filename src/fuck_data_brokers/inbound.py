@@ -3,6 +3,7 @@
 import base64
 import email
 import email.policy
+import email.utils
 import hashlib
 import html
 import imaplib
@@ -105,30 +106,25 @@ def answers_letter(request, ids):
     return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
 
 
-def thread_of(message, names=('In-Reply-To', 'References')):
+def thread_of(message, names=('In-Reply-To', 'References'), sep=' '):
     """Every value of the named fields (by default the thread: In-Reply-To and References) of a parsed mail, in one line.
     A mail can carry a field twice; each copy is kept, so the resolver sees all the letters the mail names (a lookup by
     name gives only the first copy)."""
-    return ' '.join(str(value) for name in names for value in message.get_all(name) or ())
+    return sep.join(str(value) for name in names for value in message.get_all(name) or ())
 
 
 RECIPIENTS = ('To', 'Cc', 'Delivered-To')
 
 
-def unplussed(address):
-    """An address without its plus part: you+spokeo@example.com is you@example.com."""
-    local, at, domain = str(address).lower().rpartition('@')
-    return local.split('+', 1)[0] + at + domain if at else str(address).lower()
-
-
 def plus_words(mine, recipients):
     """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com.
-    Display names and comments ("you+spokeo@example.com" <you@example.com>) are left out: only mailboxes count."""
+    `recipients` is one address list; display names and comments ("you+spokeo@example.com" <you@example.com>) are left out."""
     found = set()
-    plain = re.sub(r'"(?:[^"\\]|\\.)*"|\([^()]*\)', ' ', str(recipients or '').lower())
-    for address in re.findall(r'[^\s<>,;:"()]+@[^\s<>,;:"()]+', plain):
-        local, domain = address.rsplit('@', 1)
-        if '+' in local and unplussed(address) in mine:
+    for _, address in email.utils.getaddresses([str(recipients or '').lower()]):
+        local, at, domain = address.rpartition('@')
+        if not at:
+            continue
+        if '+' in local and person.unplussed(address) in mine:
             found.add(local.split('+', 1)[1])
     return found
 
@@ -151,14 +147,23 @@ def fails_sender_checks(message):
     return bool(re.search(r'\bdmarc=fail\b', top) or re.search(r'\bspf=(?:fail|softfail)\b', top) and not re.search(r'\bdkim=pass\b', top))
 
 
-def signed_by(message, home):
+STAMPS = {'gmail.com': 'google.com', 'googlemail.com': 'google.com'}  # the name a provider writes its checks under, when not its own
+
+
+def signed_by(message, profile, home):
     """Whether your mail provider's own top Authentication-Results line says the mail is signed by the broker's domain:
-    DKIM passed for it, or DMARC passed with it as the From domain. SPF alone checks only the envelope, which a sender
-    picks freely, so a From line with nothing aligned behind it proves nothing."""
+    DKIM passed for it, or DMARC passed with it as the From domain. SPF alone checks only the envelope. Over IMAP the
+    line counts only when it names your provider (RFC 8601 section 4.1): a server that writes none leaves the sender's
+    own line on top. Gmail and Microsoft's mail APIs always write theirs, and Microsoft's names no server."""
     lines = message.get_all('Authentication-Results') or []
-    for part in (str(lines[0]).lower().split(';') if lines else ()):
-        found = re.match(r'\s*(?:dkim|dmarc)=pass\b.*?\bheader\.(?:d|i|from)=@?([a-z0-9.-]+)', ' '.join(part.split()))
-        if found and under(found.group(1).rstrip('.'), home):
+    top = ' '.join(str(lines[0]).lower().split()) if lines else ''
+    own = provider_domains(profile)
+    server = top.split(';', 1)[0].split(' ')[0]
+    if mailsettings.load(profile).get('transport') not in cloudmail.PROVIDERS and not any(under(server, d) for d in own | {STAMPS[d] for d in own if d in STAMPS}):
+        return False
+    for part in top.split(';'):
+        found = re.match(r'\s*(?:dkim|dmarc)=pass\b.*?\bheader\.(?:d|i|from)=([^\s;]+)', part)
+        if found and under(found.group(1).rpartition('@')[2].rstrip('.'), home):
             return True
     return False
 
@@ -200,7 +205,7 @@ def unreadable(state, sent, seen, ref, raw, problem):
 def yours(profile, mine, sender):
     """Mail you sent: from one of your addresses (also with a plus word), or your own copy of a letter sent from a
     per-broker address."""
-    return sender in mine or unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
+    return sender in mine or person.unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
@@ -260,7 +265,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     # From the broker's own domain, or, where that domain is one anyone can sign up at, from the broker's own address only.
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
-    if how == 'tag' and theirs and not threaded and not signed_by(message, home or addresses.plain_domain(sender)):
+    if how == 'tag' and theirs and not threaded and not signed_by(message, profile, home or addresses.plain_domain(sender)):
         # The plus word is easy to guess and a From line easy to write, so a tag match needs the domain's own signature.
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail to the address you gave ' + broker['name'] + ' says it is from ' + sender + ', but your mail provider did not find it signed by that domain, so I changed nothing. '
@@ -337,6 +342,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
         words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
         tagged = [r for r, request in sent.items() if person.broker_words(state['brokers'][request['broker']]) in words - {profile.get('plus_tag')}]
+        tagged = [r for r in tagged if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]  # nothing that came first answers it
         tagged = [r for r in tagged if sent[r]['state'] not in CLOSED] or tagged
         if len(tagged) == 1:
             return tagged[0], 'tag', None
@@ -389,7 +395,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS))
+                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '))
                         except Exception:
                             continue
                         if pick:

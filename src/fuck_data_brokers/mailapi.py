@@ -17,10 +17,11 @@ def message_id(value):
 THREAD, RECIPIENTS = ('in-reply-to', 'references'), ('to', 'cc', 'delivered-to')
 
 
-def header_values(headers, names):
+def header_values(headers, names, sep=' '):
     """Every value of the named fields in a provider's list of header names and values, in one line. A mail can carry a
-    field twice; each copy is kept, so a thread that names the letters of two requests is seen as such."""
-    return ' '.join(str(entry.get('value') or '') for entry in headers or () if str(entry.get('name') or '').lower() in names)
+    field twice; each copy is kept, so a thread that names the letters of two requests is seen as such. Address fields
+    are joined with ", " so they read as one address list."""
+    return sep.join(str(entry.get('value') or '') for entry in headers or () if str(entry.get('name') or '').lower() in names)
 
 
 def message_list(read):

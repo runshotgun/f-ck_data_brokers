@@ -83,6 +83,12 @@ def redraft(state):
         request.update(law=law, subject=subject, body=body, **({} if forms else {'draft': outbound.write_draft(mine, broker['email'], subject, body, ref, 'request')}))
         records.log(request, 'Written again with your new details.')
         done.append(ref)
+    for item in state.get('mail', []):  # a queued reminder or notice: its text stays, its draft file takes the new From line
+        request = state['requests'].get(item['ref'])
+        broker = request and state.get('brokers', {}).get(request['broker'])
+        path = broker and broker.get('email') and storage.outbox(item['ref'] + '-' + item['label'] + '.eml')
+        if path and outbound.draft_sending(path) not in (None, person.sending(person.for_broker(profile, broker))):
+            outbound.write_draft(person.for_broker(profile, broker), broker['email'], item['subject'], item['body'], item['ref'], item['label'])
     return done
 
 

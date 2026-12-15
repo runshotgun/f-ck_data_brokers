@@ -6,6 +6,7 @@ import email
 import email.policy
 import io
 import os
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -112,7 +113,8 @@ class PlusTagTests(FdbCase):
         domain = broker['email'].split('@')[1]
         raw = ('Authentication-Results: ' + self.signed(domain)['Authentication-Results'] + '\r\nFrom: privacy@' + domain + '\r\nTo: ' + tag + '\r\nSubject: Your data\r\nMessage-ID: <reply>\r\n\r\nWe have deleted your record.').encode()
         mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
-        head = {'internalDate': '1780000000000', 'payload': {'headers': [
+        after = request['sent_at'] + 3600  # it came after the letter: nothing that came first answers it
+        head = {'internalDate': str(int(after * 1000)), 'payload': {'headers': [
             {'name': 'From', 'value': 'privacy@' + domain}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
             {'name': 'Delivered-To', 'value': tag}]}}
         with mock.patch.dict(os.environ, {'FDB_GMAIL_ACCESS_TOKEN': 'fake'}), \
@@ -123,7 +125,7 @@ class PlusTagTests(FdbCase):
         self.state['read'] = []
         mailsettings.save({'transport': 'graph', 'tenant': 'common', 'client_id': 'desktop', 'email': 'avery@example.com'})
         meta = {'from': {'emailAddress': {'address': 'privacy@' + domain}}, 'subject': 'Your data', 'id': '1', 'internetMessageId': '<reply2>',
-                'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': [{'name': 'To', 'value': tag}]}
+                'receivedDateTime': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(after)), 'internetMessageHeaders': [{'name': 'To', 'value': tag}]}
         with mock.patch.dict(os.environ, {'FDB_GRAPH_ACCESS_TOKEN': 'fake'}), \
                 mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': [meta]}, raw.replace(b'<reply>', b'<reply2>')]):
             self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
@@ -197,3 +199,49 @@ class PlusTagTests(FdbCase):
         request = tracker.prepare(self.state, 1)[0]
         reply_to = 'avery+' + person.broker_words(self.state['brokers'][request['broker']]) + '@example.com'
         self.assertIn('Reply-To:</b> ' + reply_to, Path(pages.write_send_page(self.state)).read_text(encoding='utf-8'))
+
+    def test_only_your_providers_own_verdict_counts_over_imap(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        planted = {'Authentication-Results': 'mx.elsewhere.example; dkim=pass header.i=@' + domain}
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag, **planted})})
+        self.assertEqual([item['kind'] for item in found], ['unconfirmed'], 'a line the sender wrote, left on top by a server that writes none')
+        self.state['read'] = []
+        found, _ = self.read(request, {b'2': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r2@x>', headers={'To': tag, **self.signed(domain, 'dkim=pass header.i=privacy@')})})
+        self.assertEqual([item['kind'] for item in found], ['done'], 'a full DKIM identity names its domain after the @')
+
+    def test_a_reply_that_came_before_the_later_request_does_not_answer_it(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        old = dict(request, ref='req-0000aaaa', state='done', sent_at=request['sent_at'] - 200 * 86400)
+        self.state['requests'][old['ref']] = old
+        early = self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag, **self.signed(domain)})
+        real = test_inbox.imap_heads  # the server's arrival time for it: 90 days before the later letter
+        with mock.patch.object(test_inbox, 'imap_heads', lambda box, numbers: real(box, numbers, {b'1': request['sent_at'] - 90 * 86400})):
+            found, _ = self.read(request, {b'1': early})
+        self.assertNotIn((request['ref'], 'done'), [(item['ref'], item['kind']) for item in found])
+        self.assertEqual(request['state'], 'sent')
+
+    def test_recipients_are_read_as_an_address_list(self):
+        self.assertEqual(inbound.plus_words({'avery@example.com'}, 'Avery (old (avery+spokeo@example.com) alias) <avery@example.com>, avery+acme@example.com'), {'acme'})
+
+    def test_graph_sends_from_the_mailbox_and_keeps_the_reply_address(self):
+        from fuck_data_brokers import cloudmail, outbound
+        graph = cloudmail.Graph.__new__(cloudmail.Graph)
+        graph.headers, graph.address = {}, 'avery@example.com'
+        message = outbound.make_email({'email': 'avery+acme@example.com', 'sender': 'avery+privacy@example.com'}, 'privacy@acme.example', 'Request', 'Text')
+        with mock.patch.object(mailapi, 'request') as api:
+            graph.send(message)
+        sent = email.message_from_bytes(__import__('base64').b64decode(api.call_args.args[3]), policy=email.policy.default)
+        self.assertEqual((sent['From'], sent['Reply-To']), ('avery@example.com', 'avery+acme@example.com'))
+
+    def test_a_new_plus_word_rewrites_a_queued_reminder_draft(self):
+        from fuck_data_brokers import records
+        self.person()
+        self.state['profile']['plus_tag'] = 'privacy'
+        request = tracker.prepare(self.state, 1)[0]
+        broker = self.state['brokers'][request['broker']]
+        path = records.queue(self.state, self.state['profile'], broker, request['ref'], 'reminder', 'Reminder', 'Text')
+        self.state['profile']['plus_tag'] = 'removal'
+        tracker.redraft(self.state)
+        self.assertEqual(email.message_from_bytes(Path(path).read_bytes(), policy=email.policy.default)['From'], 'avery+removal@example.com')

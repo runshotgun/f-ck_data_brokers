@@ -54,6 +54,12 @@ def broker_words(broker):
     return '-'.join(words[:3])[:40].strip('-') or 'broker'
 
 
+def unplussed(address):
+    """An address without its plus part: you+spokeo@example.com is you@example.com."""
+    local, at, domain = str(address).lower().rpartition('@')
+    return local.split('+', 1)[0] + at + domain if at else str(address).lower()
+
+
 def plus_address(profile, word):
     local, domain = profile['email'].rsplit('@', 1)
     return local + '+' + word + '@' + domain
