@@ -15,12 +15,13 @@ def set_profile(state, name, email, city, region, country, place, email2='', rep
     others = [address.strip() for address in str(email2 or '').split(',') if address.strip()]  # brokers may hold several
     email2 = ', '.join(others)
     names = [' '.join(n.split()) for n in str(other_names or '').split(',') if n.strip()]
-    names = [n for i, n in enumerate(names) if n.casefold() not in [m.casefold() for m in names[:i]]]  # once each
+    # Once each, ignoring case only: lower(), not casefold(), so Weiß and Weiss stay two spellings a broker may file you under.
+    names = [n for i, n in enumerate(names) if n.lower() not in [m.lower() for m in names[:i]]]
     other_names = ', '.join(names)
     checks = [(any(c.isalpha() for c in name), 'Enter your full legal name as you use it.'), (all(re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', address) for address in [email] + others), 'That does not look like an email address.'),
               (email.lower() not in (address.lower() for address in others), 'The other email has to be different from the first one.'),
               (all(any(c.isalpha() for c in n) for n in names), 'Each other name needs letters, such as a name without accents or a former name.'),
-              (name.casefold() not in (n.casefold() for n in names), 'An other name has to be different from your full legal name.'), (place in laws.PLACES, 'Where you live must be one of: ' + ', '.join(laws.PLACES)),
+              (name.lower() not in (n.lower() for n in names), 'An other name has to be different from your full legal name.'), (place in laws.PLACES, 'Where you live must be one of: ' + ', '.join(laws.PLACES)),
               (email2 or not reply_only, 'An address used only for privacy requests needs the address brokers know as the other email, so they can find you.'),
               (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.')]
     if not all(fine for fine, _ in checks):

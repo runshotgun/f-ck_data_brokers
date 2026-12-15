@@ -175,6 +175,12 @@ class ProfileTests(FdbCase):
         page = Path(pages.write_forms_page(self.state)).read_text(encoding='utf-8')
         self.assertIn('<button data-copy="Avery Exampleton">Copy name</button> <button data-copy="Avery Example">Copy other name: Avery Example</button>', page)
 
+    def test_other_names_that_differ_only_by_case_count_once_and_other_spellings_stay(self):
+        person.set_profile(self.state, 'Ava Weiß', 'ava@example.com', '', '', '', 'other', other_names='Ava Weiss, ava weiss, AVA WEISS, Ava Weiß-Example')
+        self.assertEqual(self.state['profile']['other_names'], 'Ava Weiss, Ava Weiß-Example')
+        with self.assertRaises(errors.Oops):
+            person.set_profile(self.state, 'Ava Weiß', 'ava@example.com', '', '', '', 'other', other_names='ava weiß')
+
     def test_setup_and_the_assistant_set_other_names(self):
         answers = iter(['Avery Exampleton', 'Avery Example', 'avery@example.com', '', '', '', '', '', '1'])
         with mock.patch('builtins.input', lambda prompt='': next(answers)), contextlib.redirect_stdout(io.StringIO()):
