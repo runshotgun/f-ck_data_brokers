@@ -3,6 +3,7 @@
 import base64
 import email
 import email.policy
+import email.utils
 import hashlib
 import html
 import imaplib
@@ -12,7 +13,7 @@ import socket
 import ssl
 import time
 
-from . import addresses, clock, cloudmail, errors, mailsettings, outbound, person, replies
+from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies
 
 
 reading_server = mailsettings.reading_server
@@ -105,10 +106,27 @@ def answers_letter(request, ids):
     return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
 
 
-def thread_of(message):
-    """Every In-Reply-To and References value of a parsed mail, in one line. A mail can carry a field twice; each copy
-    is kept, so the resolver sees all the letters the mail names (a lookup by name gives only the first copy)."""
-    return ' '.join(str(value) for name in ('In-Reply-To', 'References') for value in message.get_all(name) or ())
+def thread_of(message, names=('In-Reply-To', 'References'), sep=' '):
+    """Every value of the named fields (by default the thread: In-Reply-To and References) of a parsed mail, in one line.
+    A mail can carry a field twice; each copy is kept, so the resolver sees all the letters the mail names (a lookup by
+    name gives only the first copy)."""
+    return sep.join(str(value) for name in names for value in message.get_all(name) or ())
+
+
+RECIPIENTS = ('To', 'Cc', 'Delivered-To')
+
+
+def plus_words(mine, recipients):
+    """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com.
+    `mine` holds mailbox keys (person.mailbox_key). `recipients` is one address list; display names and comments ("you+spokeo@example.com" <you@example.com>) are left out."""
+    found = set()
+    for _, address in email.utils.getaddresses([str(recipients or '').lower()]):
+        local, at, domain = address.rpartition('@')
+        if not at:
+            continue
+        if '+' in local and person.mailbox_key(address) in mine:
+            found.add(local.split('+', 1)[1])
+    return found
 
 
 def answered_ref(sent, *values):
@@ -144,6 +162,12 @@ def believed_bounce(profile, request, broker, sender, full, forged=False):
     return home not in SHARED_MAIL and under(domain, home)
 
 
+def take_unshown(state):
+    """The replies read but not shown yet, oldest first; it empties the list. Each command that shows replies takes them
+    only once its own work is done, so a stop before that keeps them for the next one: a reply is marked as read once."""
+    return state.pop('unshown', [])
+
+
 def unreadable(state, sent, seen, ref, raw, problem):
     """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
     the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
@@ -164,8 +188,9 @@ def unreadable(state, sent, seen, ref, raw, problem):
 
 
 def yours(profile, mine, sender):
-    """Mail you sent: from one of your addresses, or your own copy of a letter sent from a per-broker address."""
-    return sender in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
+    """Mail you sent: from one of your addresses (also with a plus word), or your own copy of a letter sent from a
+    per-broker address."""
+    return sender in mine or person.mailbox_key(sender) in {person.mailbox_key(address) for address in mine} or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
@@ -207,9 +232,13 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    if how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+    if how == 'tag' or how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+        # A plus address only names the broker, whatever the mail says: the word is easy to guess, and the broker can write
+        # to it about an account. Only the upstream rules (subject, thread, the domain's only open request) let mail act.
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
-                'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
+                'meaning': ('Mail came to the address you gave ' + broker['name'] + ', from ' + (sender or 'an unknown address') + '. That address names only the broker, not your request, so I changed nothing'
+                            if how == 'tag' else 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing') +
+                           ': it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail that says it is from ' + (sender or 'an unknown address') + ' did not pass your mail provider\'s checks that it really comes from that domain, so I changed nothing. '
@@ -281,7 +310,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if domain and request['state'] not in CLOSED and domain not in SHARED_MAIL | {a.split('@')[-1] for a in mine}:
             domains.setdefault(domain, []).append(ref)
 
-    def match_header(sender, subject, ident, arrived, thread=''):
+    def match_header(sender, subject, ident, arrived, thread='', recipients=''):
         sender = addresses.sender(sender)
         if (ident or '').strip() in seen or yours(profile, mine, sender):
             return None
@@ -296,15 +325,32 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             return None, 'bounce', refs[0] if len(refs) == 1 else None
         if len(refs) == 1:
             return refs[0], 'domain', None
+        # Last: sent to the address of its own that a letter asked the broker to reply to (you+spokeo@). That names the
+        # request when no upstream rule does (mail from a contractor's domain), and read_message only lists such mail.
+        # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
+        # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
+        words = plus_words({person.mailbox_key(profile['email'])}, recipients) - {profile.get('plus_tag')} if profile.get('plus_tag') else set()
+        tagged = [r for r, request in sent.items() if person.broker_tag(profile, state['brokers'][request['broker']]) in words] if words else []  # most mail has no plus word
+        tagged = [r for r in tagged if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]  # nothing that came first answers it
+        if len({sent[r]['broker'] for r in tagged}) > 1:  # two brokers whose names give the same word: the upstream rules decide
+            tagged = []
+        tagged = [r for r in tagged if sent[r]['state'] not in CLOSED] or tagged
+        if len(tagged) == 1:
+            return tagged[0], 'tag', None
 
-    def consume(pick, raw):
+    def consume(pick, raw, problem=None):
         ref, how, fallback = pick
         try:
+            if problem:
+                raise problem
             found = read_message(state, profile, sent, mine, seen, ref, how, raw, fallback)
         except Exception as problem:  # one odd message never stops the rest, nor every run after it
             found = unreadable(state, sent, seen, ref, raw, problem)
         if found:
+            # Marked as read now and kept in the state with that mark, so a stop before it is shown (a dropped line, Ctrl+C,
+            # a failed send in the same run) never loses it: the next command that shows replies shows it (take_unshown).
             out.append(found)
+            state.setdefault('unshown', []).append(found)
 
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
@@ -312,10 +358,16 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if settings.get('transport') in cloudmail.PROVIDERS:
             if sent:
                 client = cloudmail.connect(settings, interactive)
-                for sender, subject, ident, arrived, thread, download in client.messages(first - clock.DAY):
-                    pick = match_header(sender, subject, ident, arrived, thread)
+                for sender, subject, ident, arrived, thread, recipients, download in client.messages(first - clock.DAY):
+                    pick = match_header(sender, subject, ident, arrived, thread, recipients)
                     if pick:
-                        consume(pick, download())
+                        try:
+                            raw = download()
+                        except mailapi.TooLarge as problem:  # listed once from its header lines, not fetched again on every run
+                            head = (name + ': ' + re.sub(r'[\r\n]+', ' ', str(value or '')) for name, value in (('Message-ID', ident), ('From', sender), ('Subject', subject)))
+                            consume(pick, ('\n'.join(head) + '\n\n').encode(), problem)
+                            continue
+                        consume(pick, raw)
             return out
         host = imap_host(profile)
         options = mailsettings.endpoint(profile, 'IMAP')
@@ -328,19 +380,19 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                     if missing is not None:  # a typo in FDB_IMAP_FOLDERS would otherwise read nothing without a word
                         missing.append(folder)
                     continue
-                # One search for everything since the first letter went out, and five header lines of each; the matching is
+                # One search for everything since the first letter went out, and eight header lines of each; the matching is
                 # done here. Two requests to the server however many letters are out, and a message read before is not
                 # downloaded again. Nothing that came before a letter is an answer to it.
                 status, found_ids = box.search(None, 'SINCE', imap_day(first)) if sent else ('OK', [b''])
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
                 wanted = []
                 for start in range(0, len(numbers), 500):
-                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)])')[1]:
+                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head))
+                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '))
                         except Exception:
                             continue
                         if pick:

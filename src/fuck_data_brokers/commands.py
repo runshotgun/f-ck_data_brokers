@@ -102,7 +102,7 @@ def do_setup(state, mail=None, remember=False):
         index = 0
         try:
             person.set_profile(state, old['name'], old['email'], old['city'], old['region'], old['country'], old['place'], '' if old['email2'].strip() == '-' else old['email2'],
-                               old.get('reply_only') is True, old.get('alias_domain', ''), old.get('other_names', ''))
+                               old.get('reply_only') is True, old.get('alias_domain', ''), old.get('other_names', ''), old.get('plus_tag', ''))
             break
         except errors.Oops as problem:
             print('\n' + str(problem) + ' Try again; press Enter to keep an answer.\n')
@@ -119,6 +119,21 @@ def do_setup(state, mail=None, remember=False):
         print('\n' + person.DROP_TIP)
     if mail:
         configure(saved, mail, remember)
+
+
+def do_plus(state, word):
+    """setup --plus WORD: letters go from you+WORD@ and each broker is asked to reply to you+broker@; "-" switches it off.
+    A flag, not a setup question, so the rest of the profile stays as it is."""
+    old = person.need_profile(state)
+    keep = {key: old.get(key, '') for key in ('name', 'email', 'city', 'region', 'country', 'place', 'email2', 'alias_domain', 'other_names')}
+    saved = person.set_profile(state, reply_only=old.get('reply_only') is True, plus_tag='' if word.strip() == '-' else word, **keep)
+    sender, reply_to = outbound.sending(person.for_broker(saved, {'name': 'Spokeo'}))
+    print(('Letters go from ' + sender + '. Add it to your mail provider as a "send mail as" address, or the provider may send from your plain address.'
+           if sender != saved['email'] else 'Your mail provider sends only from your own address, so letters go from ' + sender + '.') +
+          (' Each broker is asked to reply to an address of its own, such as ' + reply_to + '.' if reply_to else '') if saved.get('plus_tag') else 'Plus addressing is off. Letters go from ' + saved['email'] + '.')
+    rewritten = tracker.redraft(state)
+    if rewritten:
+        print(str(len(rewritten)) + ' letter' + 's' * (len(rewritten) != 1) + ' not sent yet now carry these details.')
 
 
 def do_import(state):
@@ -331,10 +346,11 @@ def do_chase(state):
 def do_inbox(state):
     missing = []
     if mailsettings.load(person.need_profile(state)).get('transport') in cloudmail.PROVIDERS:
-        found = inbound.inbox(state, missing=missing, interactive=True)
+        inbound.inbox(state, missing=missing, interactive=True)
     else:
         inbound.imap_host(state['profile'])
-        found = inbound.inbox(state, mail_password(state['profile'], 'IMAP'), missing=missing)
+        inbound.inbox(state, mail_password(state['profile'], 'IMAP'), missing=missing)
+    found = inbound.take_unshown(state)  # also replies an earlier run read and did not show, as it stopped first
     print('\n\n'.join(item['broker'] + ': ' + item['meaning'] for item in found) or 'No new replies.')
     if missing:
         print('\n' + inbound.MISSING_FOLDERS + ', '.join(missing))

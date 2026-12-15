@@ -215,6 +215,61 @@ class FormCheckTests(FdbCase):
         result = replies.read_reply(self.state, request['ref'], 'Please submit your deletion request through our privacy portal: https://privacyportal.onetrust.com/webform/t/delete')
         self.assertEqual((result['kind'], request['state'], result['answer']['kind']), ('use_form', 'answered', 'use_form'))
 
+    def test_a_link_carrying_your_plus_from_address_is_never_kept(self):
+        """Review R11.4: a broker can make the link from the address the letter came from (you+privacy@), not only
+        from the one it was asked to reply to."""
+        request = self.sent_request()
+        broker = self.state['brokers'][request['broker']]
+        person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', 'Sampleville', 'CA', 'USA', 'california', plus_tag='privacy')
+        sender = person.for_broker(self.state['profile'], broker)['sender']
+        replies.read_reply(self.state, request['ref'], 'Please submit your deletion request through our privacy portal: https://broker1.example.com/request?email=' + urllib.parse.quote(sender))
+        self.assertEqual(request['state'], 'form')
+        self.assertNotIn('request?email=', request.get('form_url', ''), 'opening it would tell them their mail was read')
+
+    def test_a_link_carrying_your_mailbox_in_any_plus_form_is_never_kept(self):
+        """Review R12.1: a letter went from an earlier plus word, or Microsoft sent it from the bare mailbox while the
+        profile keeps that mailbox for replies only. A link built from either address is yours alone too."""
+        broker = self.form_broker()
+        person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', 'Sampleville', 'CA', 'USA', 'california',
+                           email2='avery.known@example.org', reply_only=True, plus_tag='newword')
+        mine = person.for_broker(self.state['profile'], broker)
+        for address in ('avery+privacy@example.com', 'avery@example.com', 'Avery+Old.Word@Example.com'):
+            with self.subTest(address):
+                link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
+                self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, mine), '')
+        # Review R13.1: a sign-in link whose return link carries the address, so the address is encoded twice.
+        inner = 'https://broker1.example.com/form?email=' + urllib.parse.quote('avery+privacy@example.com')
+        nested = 'https://broker1.example.com/login?returnTo=' + urllib.parse.quote(inner, safe='')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested, broker, mine), '')
+        nested_ref = 'https://broker1.example.com/login?returnTo=' + urllib.parse.quote(urllib.parse.quote('/form/req-1a2b3c4d', safe=''), safe='')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested_ref, broker, mine, 'req-1a2b3c4d'), '')
+        # Review R14.1: an address with "%" in it changes at the next decode, so every level is checked.
+        odd = dict(mine, email2='avery%2Fwork@example.net')
+        link = 'https://broker1.example.com/request?email=' + urllib.parse.quote('avery%2Fwork@example.net')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, odd), '')
+        # Review R15: Gmail ignores dots (a link with the dotless address is yours), and two query values are never one address.
+        gmail = dict(mine, email='a.very+word@gmail.com', email2='', sender='', mailbox='a.very@gmail.com')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request?e=avery%40gmail.com', broker, gmail), '')
+        # Review R16.1: an apostrophe is part of an address (o'connor@), as the upstream check knew.
+        irish = dict(mine, email2="avery.o'connor@example.com")
+        for address in ("avery.o'connor@example.com", "avery.o'connor+x@example.com"):
+            link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
+        # Review R17.2: encodeURIComponent leaves the apostrophe as it is, and the link must not be cut there.
+        for address in ("avery.o'connor@example.com", "avery.o'connor+privacy@example.com"):
+            link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address, safe="'")
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
+        # Review R18.1: the link kept ends at the quote that opened it; the address check still reads past that quote.
+        for quoted in ("'https://broker1.example.com/request'.", "'https://broker1.example.com/request'[1]."):
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + quoted, broker, irish), 'https://broker1.example.com/request', quoted)
+        inside = "'https://broker1.example.com/request?email=" + urllib.parse.quote("avery.o'connor@example.com", safe="'") + "'"
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + inside, broker, irish), '', 'a quoted link with your address')
+        public = 'https://broker1.example.com/request?source=avery+portal&help=helpdesk%40gmail.com'
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + public, broker, gmail), public)
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/r?e=zavery%40example.net', broker, mine),
+                         'https://broker1.example.com/r?e=zavery%40example.net', 'another domain is not yours')
+
     def test_a_link_carrying_your_per_broker_address_is_never_kept(self):
         request = self.sent_request()
         broker = self.state['brokers'][request['broker']]

@@ -69,7 +69,7 @@ class McpTests(FdbCase):
         def fake_inbox(state, password=None, connect=None, missing=None):
             looked.append(password)
             state['read'] = ['<one@example.com>']
-            return [{'ref': request['ref'], 'broker': 'Example Broker 1', 'kind': 'wants_id', 'meaning': 'They want ID.', 'answer': {'subject': 'Re: x', 'body': 'No.'}},
+            state['unshown'] = [{'ref': request['ref'], 'broker': 'Example Broker 1', 'kind': 'wants_id', 'meaning': 'They want ID.', 'answer': {'subject': 'Re: x', 'body': 'No.'}},
                     {'ref': request['ref'], 'broker': 'Example Broker 1', 'kind': 'stranger', 'meaning': 'Someone else wrote.', 'answer': None}]
 
         with mock.patch.object(inbound, 'inbox', fake_inbox):

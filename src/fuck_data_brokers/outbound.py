@@ -10,7 +10,7 @@ import ssl
 import time
 from email.message import EmailMessage
 
-from . import addresses, errors, mailsettings, storage
+from . import addresses, errors, mailsettings, person, storage
 
 
 SMTP_HELP = ('Sending from here uses your own free mailbox. Create an "app password" in your email account\'s security settings '
@@ -76,9 +76,11 @@ class MailPolicy(email.policy.EmailPolicy):
 POLICY = MailPolicy()
 
 
-def make_email(profile, to, subject, body, cte=None):
+def make_email(profile, to, subject, body, cte=None, host=None):
     message = EmailMessage(policy=POLICY)
-    message['From'], message['To'], message['Subject'] = profile['email'], to, subject
+    (message['From'], reply_to), message['To'], message['Subject'] = sending(profile, host), to, subject
+    if reply_to:  # a plus word: the letter goes from one address, and the broker's reply to one of its own
+        message['Reply-To'] = reply_to
     message.set_content(body, cte=cte)
     return message
 
@@ -86,14 +88,56 @@ def make_email(profile, to, subject, body, cte=None):
 def write_draft(profile, to, subject, body, ref, label):
     # A draft is written as plain text, with none of the quoted-printable "=" line breaks that some mail programs
     # misread, showing "eras=re" for "erasure" (issue 53). Mail the tool sends itself is still encoded for the wire.
+    # A draft is sent by your mail app, from its own account, so it carries the From the letter asks for: the host rule
+    # (MAILBOX_ONLY) is for the tool's own sends, and the host can change after the draft is written.
     path = storage.outbox(ref + '-' + label + '.eml')
     with storage.private_output(path) as draft:
-        draft.write(bytes(make_email(profile, to, subject, body, '8bit')))
+        draft.write(bytes(make_email(profile, to, subject, body, '8bit', host='')))
     return str(path)
 
 
-def ready_message(profile, item, copy=False):
-    message = make_email({**profile, 'email': item.get('sender') or profile['email']}, item['to'], item['subject'], item['body'])
+def draft_sending(path):
+    """The From and Reply-To addresses of a draft file ('' when it has no Reply-To), or None when it cannot be read."""
+    try:
+        with open(path, 'rb') as draft:
+            message = email.message_from_binary_file(draft, policy=email.policy.default)
+        return str(message['From'] or ''), str(message['Reply-To'] or '')
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+# Microsoft takes mail at a plus address but never sends from one, by Graph or by its SMTP servers (Exchange Online,
+# Outlook.com). One rule, by the host the letter goes through: there it goes from the mailbox itself, and its
+# Reply-To still names the broker's own address. Other providers send from a plus address they know ("send mail as").
+MAILBOX_ONLY = ('microsoft.com', 'office365.com', 'outlook.com')
+
+
+def sending_host(profile):
+    """The host your letters go out through: the mail API you set up, or your SMTP server."""
+    return {'graph': 'graph.microsoft.com', 'gmail': 'gmail.googleapis.com'}.get(mailsettings.load(profile).get('transport')) or smtp_host(profile)
+
+
+def sending(profile, host=None):
+    """The From and Reply-To ('' for none) of a letter written with `profile` (person.for_broker's result) and sent
+    through `host` (by default your own sending host). Sends and the setup message use it; drafts and the send page,
+    which your mail app sends from its own account, use person.sending."""
+    sender, reply_to = person.sending(profile)
+    mailbox = profile.get('mailbox')
+    if mailbox and sender.lower() != mailbox.lower() and person.mailbox_key(sender) == person.mailbox_key(mailbox):  # a plus From
+        if host is None:
+            try:
+                host = sending_host({**profile, 'email': mailbox})
+            except errors.Oops:  # mail settings that do not fit stop the send itself, with their own message
+                host = ''
+        host = str(host).lower().rstrip('.')
+        if any(host == d or host.endswith('.' + d) for d in MAILBOX_ONLY):
+            sender = mailbox
+    return sender, reply_to
+
+
+def ready_message(profile, item, copy=False, host=None):
+    mine = {**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': item.get('sender'), 'mailbox': profile['email']}
+    message = make_email(mine, item['to'], item['subject'], item['body'], host=host)
     if copy and message['From'] != profile['email']:
         message['Bcc'] = profile['email']  # SMTP does not file a copy in Sent
     message['Date'] = email.utils.formatdate()
@@ -105,7 +149,7 @@ def api_send(client, profile, items, sent):
     for number, item in enumerate(items):
         if number:
             time.sleep(2)
-        message = ready_message(profile, item)
+        message = ready_message(profile, item, host=client.host)
         client.send(message)
         sent(dict(item, message_id=message['Message-ID']))
 
@@ -131,7 +175,7 @@ def smtp_send(profile, items, password=None, sent=lambda item, bounced=False: No
         for number, item in enumerate(items):
             if number:
                 time.sleep(2)  # no need to look like the spammers we are writing to
-            message = ready_message(profile, item, copy=True)
+            message = ready_message(profile, item, copy=True, host=host)
             try:
                 refused = server.send_message(message) or {}  # with a Bcc, a dead broker address no longer refuses the whole message
             except smtplib.SMTPRecipientsRefused as problem:

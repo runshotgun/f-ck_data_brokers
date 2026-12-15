@@ -83,8 +83,9 @@ class Graph:
                     raise ValueError()
                 arrived = date.timestamp()
                 url = '/v1.0/me/messages/' + mailapi.message_id(item['id']) + '/$value'
-                # Graph gives the header lines only when they are asked for by name ($select); the thread is read from them.
-                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.thread_values(item.get('internetMessageHeaders')),
+                # Graph gives the header lines only when they are asked for by name ($select); the thread and recipients are read from them.
+                lines = item.get('internetMessageHeaders')
+                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.header_values(lines, mailapi.THREAD), mailapi.header_values(lines, mailapi.RECIPIENTS, ', '),
                        lambda url=url: mailapi.request(self.host, url, self.headers, raw=True, limit=16 * 1024 * 1024))
             link = page.get('@odata.nextLink')
             if not link:

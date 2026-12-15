@@ -183,6 +183,21 @@ class GraphTests(FdbCase):
         self.assertIn('internetMessageHeaders', unquote(api.call_args_list[1].args[1]))
         self.assertEqual(letter['state'], 'done')
 
+    def test_a_message_too_big_to_download_is_listed_once_and_the_rest_are_read(self):
+        """Review R10.3: a reply over the download limit stopped every run at the same message. It is listed once from
+        its header lines, marked as read, and the mail after it is still read."""
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        meta = [{'from': {'emailAddress': {'address': 'agent@contractor.example'}}, 'subject': 'Your data ' + n, 'id': n, 'internetMessageId': '<' + n + '>',
+                 'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': [{'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]} for n in ('big', 'small')]
+        raw = b'From: agent@contractor.example\r\nSubject: Your data small\r\nMessage-ID: <small>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\nWe have deleted your record.'
+        with mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': meta}, mailapi.TooLarge('Response from graph was too large.'), raw]):
+            found = inbound.inbox(self.state)
+        self.assertEqual([(r['ref'], r['kind']) for r in found], [(letter['ref'], 'unreadable'), (letter['ref'], 'done')])
+        self.assertIn('too large', found[0]['meaning'])
+        with mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': meta}]):
+            self.assertEqual(inbound.inbox(self.state), [], 'neither is downloaded again')
+
     def test_graph_reads_a_page_whose_header_lines_pass_one_mebibyte(self):
         # All header lines of 25 mails (Received, DKIM, ARC) often pass 1 MiB. The real bounded reader runs here, with
         # only the connection simulated, so its size limit is the one a live run meets.

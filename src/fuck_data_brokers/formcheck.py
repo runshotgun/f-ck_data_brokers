@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import VERSION, addresses, clock, errors, records
+from . import VERSION, addresses, clock, errors, person, records
 
 
 # Companies that run privacy request forms for many brokers. A link in a broker's reply is kept, and a form page is
@@ -83,23 +83,50 @@ def form_host_allowed(url, broker, vouched=''):
     return registered_domain(host) in their_domains(broker) or any(host == h or host.endswith('.' + h) for h in FORM_HOSTS)
 
 
+# A link in a reply, read up to a space or a bracket. JavaScript's encodeURIComponent leaves an apostrophe in
+# o'connor%40example.com, so the address check reads all of it; the link kept ends at the quote that opened it.
+LINK = re.compile(r'https://[^\s"<>\])]+')
+
+
+def links(text):
+    """Each link in a text: where it starts, the link itself, and all the text it could carry your address in."""
+    found = []
+    for match in LINK.finditer(text):
+        whole = match.group(0)
+        url = whole.split("'", 1)[0] if text[match.start() - 1:match.start()] == "'" else whole
+        found.append((match.start(), url.rstrip('.,;:!?\''), whole))
+    return found
+
+
 def strangers_forms(text, broker):
     """Google Forms a reply links to that are not the broker's own, as far as anyone can tell: set aside, and named."""
-    found = (url.rstrip('.,;:!?') for url in re.findall(r'https://[^\s"<>\'\])]+', html.unescape(str(text))))
+    found = (url for _, url, _ in links(html.unescape(str(text))))
     return sorted({url for url in found if GOOGLE_FORMS.match(url) and not form_host_allowed(url, broker)})
+
+
+# An address in a decoded link: the separators of a URL and its query end it, so two values never read as one address.
+# An apostrophe stays inside (o'connor@); a quote around an address is cut off where the address is compared.
+LINK_ADDRESS = re.compile(r'[^\s@&=?#/;,:<>"()\[\]]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+')
 
 
 def form_link(text, broker, profile, ref=''):
     """The form a reply sends you to, if it names one we may read. A link carrying your email address or the request's
     reference was made for you alone, so it is never kept: following it would tell them you read their mail."""
     text = html.unescape(str(text))
-    mine = [v.strip().lower() for v in ','.join(filter(None, (profile.get('email'), profile.get('email2'), ref))).split(',') if v.strip()]
+    # Each address of yours counts in any plus form: the From (you+privacy@), a plus word you used before, and the bare
+    # mailbox that Microsoft sends from ('mailbox'). A broker can build the link from any address one of its letters showed.
+    # Each address in the link is compared as a mailbox key (person.mailbox_key), so the plus part and Gmail's dots do not matter.
+    exact = {v.strip().lower() for v in ','.join(filter(None, (profile.get(k) for k in ('email', 'email2', 'sender', 'mailbox')))).split(',') if '@' in v}
+    mine = {person.mailbox_key(v) for v in exact}  # exact addresses are also found as plain text, as upstream did
     best, score = '', -1
-    for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
-        url = found.group(0).rstrip('.,;:!?')
-        if not form_host_allowed(url, broker) or any(v in urllib.parse.unquote(url).lower() for v in mine):
+    for start, url, whole in links(text):
+        levels = [urllib.parse.unquote(whole)]
+        while len(levels) < 5 and urllib.parse.unquote(levels[-1]) != levels[-1]:  # a return link inside the link is encoded once more
+            levels.append(urllib.parse.unquote(levels[-1]))
+        plain = '\n'.join(levels).lower()  # each level is checked: a later decode can change the address itself
+        if not form_host_allowed(url, broker) or any(v in plain for v in exact) or any(person.mailbox_key(a.strip("'")) in mine for a in LINK_ADDRESS.findall(plain)) or (ref and ref.lower() in plain):
             continue
-        before = text[max(0, found.start() - 120):found.start()].lower()
+        before = text[max(0, start - 120):start].lower()
         points = 3 * bool(re.search(r'delet|eras', before)) + bool(re.search(r'form|portal|request|privacy', before + url.lower())) - bool(re.search(r'opt.?out|unsubscribe', before))
         if points > score:
             best, score = url, points

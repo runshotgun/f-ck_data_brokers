@@ -43,8 +43,10 @@ def write_send_page(state):
             continue
         link, paste = mail_link(to, subject, body)
         # A mail link cannot choose the From address, and the letter says which one it is written from
-        sender = person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']])['email']
-        own = '' if sender == state['profile']['email'] else '<p><b>From:</b> ' + e(sender) + ' <button data-copy="' + e(sender) + '">Copy from address</button></p>'
+        sender, reply_to = person.sending(person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']]))
+        own = ('' if sender == state['profile']['email'] else '<p><b>From:</b> ' + e(sender) + ' <button data-copy="' + e(sender) + '">Copy from address</button></p>') + (
+            '<p><b>Reply-To:</b> ' + e(reply_to) + ' <button data-copy="' + e(reply_to) + '">Copy reply address</button> A mail link cannot set it: add it in your mail app, '
+            'or the broker\'s reply goes to the From address (the first letter also asks them to reply to it).</p>' if reply_to else '')
         kind = '' if item['label'] == 'request' else ' <small>' + e(records.mail_label(item['label'])) + '</small>'
         # Several emails for one request: REF:LABEL is what sent and skip take for this one.
         name = item['ref'] + (':' + item['label'] if follow_ups.count(item['ref']) > 1 and item['label'] != 'request' else '')

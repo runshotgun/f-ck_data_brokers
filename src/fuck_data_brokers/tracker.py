@@ -77,11 +77,18 @@ def redraft(state):
         subject, body = write_letter(mine, broker, request['broker'], law, ref, forms, templates.APP_ALL in request['body'])
         if not forms and templates.ID_WALL in request['body']:  # it goes by email because their form demanded ID, and still says so
             body = templates.with_id_wall(body, ref)
-        if (subject, body, law) == (request['subject'], request['body'], request['law']):
+        # A new plus word changes only the From line of the draft file, not the letter, so the file is read too.
+        if (subject, body, law) == (request['subject'], request['body'], request['law']) and (forms or outbound.draft_sending(request.get('draft')) in (None, person.sending(mine))):
             continue
         request.update(law=law, subject=subject, body=body, **({} if forms else {'draft': outbound.write_draft(mine, broker['email'], subject, body, ref, 'request')}))
         records.log(request, 'Written again with your new details.')
         done.append(ref)
+    for item in state.get('mail', []):  # a queued reminder or notice: its text stays, its draft file takes the new From line
+        request = state['requests'].get(item['ref'])
+        broker = request and state.get('brokers', {}).get(request['broker'])
+        path = broker and broker.get('email') and storage.outbox(item['ref'] + '-' + item['label'] + '.eml')
+        if path and outbound.draft_sending(path) not in (None, person.sending(person.for_broker(profile, broker))):
+            outbound.write_draft(person.for_broker(profile, broker), broker['email'], item['subject'], item['body'], item['ref'], item['label'])
     return done
 
 
@@ -148,7 +155,7 @@ def send_all(state, limit=20, password=None, interactive=False):
     An address the server refuses is a bounce, as if they had written back, and never holds up the rest."""
     profile = person.need_profile(state)
     items, done = send_queue(state, limit), []
-    items = [dict(i, sender=person.for_broker(profile, state['brokers'][state['requests'][i['ref']]['broker']])['email']) for i in items]
+    items = [dict(i, **dict(zip(('sender', 'reply_to'), person.sending(person.for_broker(profile, state['brokers'][state['requests'][i['ref']]['broker']]))))) for i in items]
 
     def accepted(item, bounced=False):
         request = state['requests'][item['ref']]
@@ -335,11 +342,11 @@ def routine(state, limit=20, send=False, read=False):
     if read:
         try:
             missing = []
-            done['notes'].append(str(len(inbound.inbox(state, missing=missing))) + ' new replies read from your mailbox.')
+            inbound.inbox(state, missing=missing)
             if missing:
                 done['notes'].append(inbound.MISSING_FOLDERS + ', '.join(missing))
         except Exception as problem:  # whatever went wrong there, the rest of the run still happens
-            done['notes'].append('Your mailbox was not read: ' + (str(problem) or type(problem).__name__)[:200])
+            done['notes'].append('Your mailbox was not read to the end: ' + (str(problem) or type(problem).__name__)[:200])
     chased = chase(state)
     done['forms_waiting'] = sum(1 for r in state['requests'].values() if records.form_waiting(r))
     done['reminders_written'], done['complaints_ready'] = len(chased['reminders']), len(chased['complaints'])
@@ -351,6 +358,11 @@ def routine(state, limit=20, send=False, read=False):
         else:
             done['sent'] = send_all(state, max(limit, 20))  # letters already waiting go out whatever today's limit for new ones
             done['waiting_to_send'] = len(records.unsent(state))
+    # Each mail is marked as read once, so the run says what each one is, as "inbox" does: mail it only lists (a reply that
+    # does not name your request) waits for you. Taken last: a run that stops before this (a failed send) leaves them for the next.
+    shown = inbound.take_unshown(state)
+    if read or shown:
+        done['notes'] += [str(len(shown)) + ' new replies read from your mailbox.'] + [item['broker'] + ' (' + item['ref'] + '): ' + item['meaning'] for item in shown]
     return done
 
 

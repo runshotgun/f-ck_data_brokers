@@ -11,7 +11,8 @@ COMMANDS = [
     ('setup', 'tell it who you are or configure mail', [
         ('--mail', dict(choices=['smtp', 'bridge', 'graph', 'gmail', 'clear'], help='configure SMTP and IMAP, Proton Mail Bridge or OAuth, or clear saved settings')),
         ('--simplelogin', dict(metavar='auto|ID|off', help='send through a new SimpleLogin alias per broker, a specific alias ID, or switch off')),
-        ('--remember', dict(action='store_true', help='save mail credentials in the system password manager'))]), ('brokers', 'download the public list of data brokers', []),
+        ('--remember', dict(action='store_true', help='save mail credentials in the system password manager')),
+        ('--plus', dict(metavar='WORD|-', help='send from you+WORD@ and ask each broker to reply to you+broker@, if your provider takes plus addresses; - switches it off'))]), ('brokers', 'download the public list of data brokers', []),
     ('add', 'add one broker by hand', [('name', {}), ('email', {}), ('website', dict(nargs='?', default=''))]),
     ('letters', 'write deletion letters as drafts', [('--limit', dict(type=int, default=20)), ('--match', dict(default='', help='only brokers whose name contains this text')), ('--everything', dict(action='store_true', help='for a platform you name with --match: ask for all of it, your account included'))]),
     ('apps', 'social media, shops and big tech (app-*): view their pages, or turn app-* emails off/on', [('text', dict(nargs='?', default='', help='part of a platform name, or "off" / "on" to toggle avoiding new app-* letters and forms')), ('--off', dict(action='store_true', help='avoid all app-* platforms: never draft new letters or forms for any app-* entry')), ('--on', dict(action='store_true', help='allow app-* platforms when named with --match'))]),
@@ -78,6 +79,12 @@ def run_command(args):
     state = storage.load()
     if args.command not in ('brokers', 'auto'):  # these two bring the list up to date themselves, and say what came new
         roster.keep_current(state)
+    if args.command == 'setup' and args.plus is not None:
+        if args.mail or args.remember or args.simplelogin is not None:
+            raise errors.Oops('Configure your mailbox and the plus word in separate setup commands.')
+        commands.do_plus(state, args.plus)
+        storage.save(state)
+        return 0
     if args.command == 'setup' and args.simplelogin is not None:
         if args.mail or args.remember:
             raise errors.Oops('Configure your mailbox and SimpleLogin in separate setup commands.')

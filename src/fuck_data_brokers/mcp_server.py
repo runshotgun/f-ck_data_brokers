@@ -10,7 +10,7 @@ from . import VERSION, cloudmail, errors, formcheck, inbound, laws, mailsettings
 TOOLS = [
     ('fdb_status', 'Where things stand: who the person is, how many brokers are known, how many letters are out and what came back.', {}, []),
     ('fdb_setup', 'Save who the person is. Ask for their name, email and legal jurisdiction. Offer the optional fields; never guess any value. place is one of: ' + ', '.join(laws.PLACES) + '.',
-     {'name': 'Full legal name', 'other_names': 'Optional other names brokers may hold the person under (a name without accents, a former name), separated by commas; leave out if none', 'email': 'Their own email address; brokers reply here, and letters are sent from it', 'email2': 'Optional other emails brokers may also hold, separated by commas; leave out if none', 'reply_only': '"yes" only if email is a new address made just for privacy requests, which no broker can hold; email2 is then the address brokers know, and letters give only that one to find the person by. Ask the person; never guess', 'city': 'Optional city, town, village or other locality', 'alias_domain': 'Leave out. A catch-all domain of the person\'s own is set only by the person, with "setup"; it is kept as they set it', 'region': 'Optional county, state, province or other local equivalent, if applicable', 'country': 'Optional country or territory', 'place': 'Legal jurisdiction used for the request'},
+     {'name': 'Full legal name', 'other_names': 'Optional other names brokers may hold the person under (a name without accents, a former name), separated by commas; leave out if none', 'email': 'Their own email address; brokers reply here, and letters are sent from it', 'email2': 'Optional other emails brokers may also hold, separated by commas; leave out if none', 'reply_only': '"yes" only if email is a new address made just for privacy requests, which no broker can hold; email2 is then the address brokers know, and letters give only that one to find the person by. Ask the person; never guess', 'city': 'Optional city, town, village or other locality', 'plus_tag': 'Optional word for plus addressing, such as privacy: letters go from their+privacy@ address and each broker is asked to reply to an address of its own (their+spokeo@). Only when the person asks for it and their provider takes plus addresses; leave out to keep the current one, empty to clear', 'alias_domain': 'Leave out. A catch-all domain of the person\'s own is set only by the person, with "setup"; it is kept as they set it', 'region': 'Optional county, state, province or other local equivalent, if applicable', 'country': 'Optional country or territory', 'place': 'Legal jurisdiction used for the request'},
      ['name', 'email', 'place']),
     ('fdb_import_brokers', 'Get the broker list: the California, Oregon and Texas data broker registries, companies reported and checked against their own pages, and big platforms.', {}, []),
     ('fdb_add_broker', 'Add one broker by hand. Use only a privacy email address published on the broker\'s own site.', {'name': 'Broker name', 'email': 'Privacy email address', 'website': 'Website'}, ['name', 'email']),
@@ -107,7 +107,8 @@ def run_tool(name, args):
         if str(args.get('alias_domain') or '').strip().lower().lstrip('@') not in ('', own):
             raise errors.Oops('Only the person can choose the domain their letters are sent from. Ask them to run "setup" themselves and enter it there.')
         out = dict(person.set_profile(state, args.get('name', ''), args.get('email', ''), args.get('city', ''), args.get('region', ''), args.get('country', ''), args.get('place', ''), args.get('email2', ''),
-                                    str(args.get('reply_only', '')).strip().lower() in ('yes', 'true', '1'), own, args.get('other_names', '')))
+                                    str(args.get('reply_only', '')).strip().lower() in ('yes', 'true', '1'), own, args.get('other_names', ''),
+                                    args.get('plus_tag', (state.get('profile') or {}).get('plus_tag', ''))))  # kept when left out, as the person set it
         out['rewritten'] = tracker.redraft(state)  # letters not sent yet, written again with these details
         if out['place'] == 'california':
             out['tell_the_person'] = person.DROP_TIP
@@ -132,7 +133,8 @@ def run_tool(name, args):
         if not os.environ.get('FDB_SMTP_PASS'):
             raise errors.Oops('Reading the mailbox from here needs FDB_SMTP_PASS set to an app password, which only the person can create. Without it, ask them to paste each reply and use fdb_read_reply.')
         missing = []
-        found = inbound.inbox(state, missing=missing)
+        inbound.inbox(state, missing=missing)
+        found = inbound.take_unshown(state)  # also replies an earlier run read and did not show, as it stopped first
         out = {'new_replies': len(found), 'replies': found, **({'folders_not_found': missing} if missing else {})}
         if any(item['answer'] and item['answer'].get('to', True) for item in found):
             out.update(send_page=pages.write_send_page(state), next='Answers are written, not sent. Show them to the person and ask before fdb_send.')
