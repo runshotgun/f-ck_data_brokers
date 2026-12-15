@@ -118,13 +118,13 @@ RECIPIENTS = ('To', 'Cc', 'Delivered-To')
 
 def plus_words(mine, recipients):
     """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com.
-    `recipients` is one address list; display names and comments ("you+spokeo@example.com" <you@example.com>) are left out."""
+    `mine` holds mailbox keys (person.mailbox_key). `recipients` is one address list; display names and comments ("you+spokeo@example.com" <you@example.com>) are left out."""
     found = set()
     for _, address in email.utils.getaddresses([str(recipients or '').lower()]):
         local, at, domain = address.rpartition('@')
         if not at:
             continue
-        if '+' in local and person.unplussed(address) in mine:
+        if '+' in local and person.mailbox_key(address) in mine:
             found.add(local.split('+', 1)[1])
     return found
 
@@ -190,7 +190,7 @@ def unreadable(state, sent, seen, ref, raw, problem):
 def yours(profile, mine, sender):
     """Mail you sent: from one of your addresses (also with a plus word), or your own copy of a letter sent from a
     per-broker address."""
-    return sender in mine or person.unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
+    return sender in mine or person.mailbox_key(sender) in {person.mailbox_key(address) for address in mine} or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
@@ -329,7 +329,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         # request when no upstream rule does (mail from a contractor's domain), and read_message only lists such mail.
         # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
-        words = plus_words({profile['email'].lower()}, recipients) - {profile.get('plus_tag')} if profile.get('plus_tag') else set()
+        words = plus_words({person.mailbox_key(profile['email'])}, recipients) - {profile.get('plus_tag')} if profile.get('plus_tag') else set()
         tagged = [r for r, request in sent.items() if person.broker_tag(profile, state['brokers'][request['broker']]) in words] if words else []  # most mail has no plus word
         tagged = [r for r in tagged if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]  # nothing that came first answers it
         if len({sent[r]['broker'] for r in tagged}) > 1:  # two brokers whose names give the same word: the upstream rules decide

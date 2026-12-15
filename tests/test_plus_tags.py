@@ -82,6 +82,16 @@ class PlusTagTests(FdbCase):
                 self.assertEqual(request['state'], 'sent')
         self.assertIn('the address you gave ' + broker['name'], found[0]['meaning'], 'from another domain only the tag names it')
 
+    def test_gmail_delivers_the_plus_address_without_its_dots_and_it_still_names_the_broker(self):
+        """Review R15.1: Gmail ignores dots, so a.very+broker@ and avery+broker@ reach the same mailbox."""
+        request, broker, _ = self.tagged_request()
+        self.state['profile']['email'] = 'a.very.exampleton@gmail.com'
+        dotless = 'averyexampleton+' + person.broker_tag(self.state['profile'], broker) + '@googlemail.com'
+        found, _ = self.read(request, {b'1': self.raw_mail('agent@contractor.example', 'Your data', 'We have deleted your record.', '<r1@x>', headers={'Delivered-To': dotless})})
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'unconfirmed')])
+        self.assertEqual(person.mailbox_key('A.Very+old@GoogleMail.com'), 'avery@gmail.com')
+        self.assertEqual(person.mailbox_key('a.very+old@example.com'), 'a.very@example.com', 'dots count outside Gmail')
+
     def test_a_reply_to_the_brokers_plus_address_acts_by_the_upstream_rules(self):
         request, broker, tag = self.tagged_request()
         domain = broker['email'].split('@')[1]

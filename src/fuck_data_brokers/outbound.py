@@ -123,7 +123,7 @@ def sending(profile, host=None):
     which your mail app sends from its own account, use person.sending."""
     sender, reply_to = person.sending(profile)
     mailbox = profile.get('mailbox')
-    if mailbox and sender.lower() != mailbox.lower() and person.unplussed(sender) == mailbox.lower():  # a plus From
+    if mailbox and sender.lower() != mailbox.lower() and person.mailbox_key(sender) == person.mailbox_key(mailbox):  # a plus From
         if host is None:
             try:
                 host = sending_host({**profile, 'email': mailbox})

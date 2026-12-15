@@ -247,6 +247,11 @@ class FormCheckTests(FdbCase):
         odd = dict(mine, email2='avery%2Fwork@example.net')
         link = 'https://broker1.example.com/request?email=' + urllib.parse.quote('avery%2Fwork@example.net')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, odd), '')
+        # Review R15: Gmail ignores dots (a link with the dotless address is yours), and two query values are never one address.
+        gmail = dict(mine, email='a.very+word@gmail.com', email2='', sender='', mailbox='a.very@gmail.com')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request?e=avery%40gmail.com', broker, gmail), '')
+        public = 'https://broker1.example.com/request?source=avery+portal&help=helpdesk%40gmail.com'
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + public, broker, gmail), public)
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/r?e=zavery%40example.net', broker, mine),
                          'https://broker1.example.com/r?e=zavery%40example.net', 'another domain is not yours')

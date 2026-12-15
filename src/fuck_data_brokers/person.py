@@ -67,10 +67,18 @@ def broker_tag(profile, broker):
     return broker_words(broker)[:room].strip('-') or 'broker'
 
 
-def unplussed(address):
-    """An address without its plus part: you+spokeo@example.com is you@example.com."""
-    local, at, domain = str(address).lower().rpartition('@')
-    return local.split('+', 1)[0] + at + domain if at else str(address).lower()
+GMAIL = {'gmail.com', 'googlemail.com'}
+
+
+def mailbox_key(address):
+    """The mailbox an address reaches, as one key: without its plus part, and for Gmail without dots, as Gmail delivers
+    it (you+spokeo@example.com is you@example.com; a.very+x@gmail.com is avery@gmail.com). Every check of "is this your
+    address" compares these keys, so a broker that writes the address another way still writes yours."""
+    local, at, domain = str(address).strip().lower().rpartition('@')
+    if not at:
+        return str(address).strip().lower()
+    local = local.split('+', 1)[0]
+    return (local.replace('.', '') + '@gmail.com') if domain in GMAIL else local + '@' + domain
 
 
 def plus_address(profile, word):
