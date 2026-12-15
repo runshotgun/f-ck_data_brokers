@@ -28,6 +28,7 @@ def set_profile(state, name, email, city, region, country, place, email2='', rep
               (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.'),
               (not plus_tag or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,29}', plus_tag), 'The plus word takes only letters, digits and dashes, such as privacy.'),
               (not plus_tag or '+' not in email.split('@')[0], 'Give your address without a plus part; the tool adds one for each broker.'),
+              (not plus_tag or len(email.split('@')[0].encode('utf-8')) + 1 + len(plus_tag) <= 64, 'Your address with the plus word is longer than mail servers take; use a shorter word.'),
               (not (plus_tag and alias_domain), 'Use either your own catch-all domain or a plus word, not both.'),
               (not (plus_tag and state.get('simplelogin')), 'SimpleLogin sends your letters; turn it off (setup --simplelogin off) before you set a plus word.')]
     if not all(fine for fine, _ in checks):
@@ -54,6 +55,13 @@ def broker_words(broker):
     return '-'.join(words[:3])[:40].strip('-') or 'broker'
 
 
+def broker_tag(profile, broker):
+    """The plus word that names a broker in your address: its name words, cut so the local part stays within the
+    64 octets SMTP allows (RFC 5321 4.5.3.1.1). Sending and matching both use it, so they always agree."""
+    room = 64 - len(profile['email'].rsplit('@', 1)[0].encode('utf-8')) - 1
+    return broker_words(broker)[:room].strip('-') or 'broker'
+
+
 def unplussed(address):
     """An address without its plus part: you+spokeo@example.com is you@example.com."""
     local, at, domain = str(address).lower().rpartition('@')
@@ -71,7 +79,7 @@ def for_broker(profile, broker):
     With a plus word, the letter goes from you+word@ (one "send mail as" address in your mail provider) and asks the
     broker to reply to you+spokeo@: the provider files that in your own mailbox, and the reply names the broker."""
     if profile.get('plus_tag'):
-        return {**profile, 'email': plus_address(profile, broker_words(broker)), 'sender': plus_address(profile, profile['plus_tag']),
+        return {**profile, 'email': plus_address(profile, broker_tag(profile, broker)), 'sender': plus_address(profile, profile['plus_tag']),
                 'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}
     if not profile.get('alias_domain'):
         return profile

@@ -317,8 +317,10 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
         words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
-        tagged = [r for r, request in sent.items() if person.broker_words(state['brokers'][request['broker']]) in words - {profile.get('plus_tag')}]
+        tagged = [r for r, request in sent.items() if person.broker_tag(profile, state['brokers'][request['broker']]) in words - {profile.get('plus_tag')}]
         tagged = [r for r in tagged if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]  # nothing that came first answers it
+        if len({sent[r]['broker'] for r in tagged}) > 1:  # two brokers whose names give the same word: the upstream rules decide
+            tagged = []
         tagged = [r for r in tagged if sent[r]['state'] not in CLOSED] or tagged
         if len(tagged) == 1:
             return tagged[0], 'tag', None

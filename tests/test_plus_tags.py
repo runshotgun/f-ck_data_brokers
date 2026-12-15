@@ -23,7 +23,7 @@ class PlusTagTests(FdbCase):
         request = self.sent_request()
         self.state['profile']['plus_tag'] = 'privacy'
         broker = self.state['brokers'][request['broker']]
-        return request, broker, 'avery+' + person.broker_words(broker) + '@example.com'
+        return request, broker, 'avery+' + person.broker_tag(self.state['profile'], broker) + '@example.com'
 
     def read(self, request, box):
         Mailbox, calls = self.imap_server({request['ref']: box})
@@ -148,6 +148,31 @@ class PlusTagTests(FdbCase):
         found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag})})
         self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'unconfirmed')])
         self.assertIn('the address you gave', found[0]['meaning'], 'the open request, by its tag')
+
+    def test_two_brokers_with_the_same_plus_word_leave_the_mail_to_the_upstream_rules(self):
+        self.person()
+        first, second = tracker.prepare(self.state, 2)
+        tracker.mark_sent(self.state, [first['ref'], second['ref']])
+        self.state['profile']['plus_tag'] = 'privacy'
+        self.state['brokers'][second['broker']]['name'] = self.state['brokers'][first['broker']]['name']  # names that give one word
+        second['state'] = 'done'  # closed: a late reply from it must not be listed under the open one
+        domain = self.state['brokers'][second['broker']]['email'].split('@')[1]
+        tag = 'avery+' + person.broker_tag(self.state['profile'], self.state['brokers'][first['broker']]) + '@example.com'
+        found, _ = self.read(first, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': tag})})
+        self.assertNotIn(first['ref'], [item['ref'] for item in found])
+        self.assertEqual(first['state'], 'sent')
+
+    def test_a_long_address_keeps_the_reply_address_within_64_octets(self):
+        request, broker, _ = self.tagged_request()
+        self.state['profile']['email'] = 'a' * 32 + '@example.com'
+        broker['name'] = 'Institutional Shareholder Services Inc.'
+        reply_to = person.for_broker(self.state['profile'], broker)['email']
+        self.assertLessEqual(len(reply_to.split('@')[0]), 64)
+        self.assertTrue(reply_to.startswith('a' * 32 + '+institutional-shareholder'))
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + broker['email'].split('@')[1], 'Your data', 'We have deleted your record.', '<r1@x>', headers={'To': reply_to})})
+        self.assertIn('the address you gave', found[0]['meaning'], 'matching uses the same cut word')
+        with self.assertRaises(errors.Oops):
+            person.set_profile(self.state, 'Avery Exampleton', 'b' * 60 + '@example.com', '', '', '', 'california', plus_tag='privacy')
 
     def test_a_plus_word_that_is_also_a_broker_name_still_finds_the_other_brokers_reply(self):
         self.person()
