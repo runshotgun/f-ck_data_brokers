@@ -12,7 +12,7 @@ import socket
 import ssl
 import time
 
-from . import addresses, clock, cloudmail, errors, mailsettings, outbound, person, records, replies
+from . import addresses, clock, cloudmail, errors, mailsettings, outbound, person, replies
 
 
 reading_server = mailsettings.reading_server
@@ -68,12 +68,6 @@ CLOSED = ('done', 'no_record', 'refused', 'bounced')
 # Providers whose bounces come from a sister domain: Gmail's come from googlemail.com.
 SISTER_DOMAINS = ({'gmail.com', 'googlemail.com'}, {'icloud.com', 'me.com', 'mac.com'})
 DAEMONS = ('mailer-daemon', 'postmaster')
-# What a receipt for a privacy request names, as against any other "received" or "pending" a company sends (an order, a
-# payment, a support ticket): the kind of request, or what it asks for. Mail that names no reference is taken as a
-# receipt only with this; "privacy" alone is in every footer ("Privacy Policy") and is not enough.
-PRIVACY_REQUEST = (r'\b(?:privacy|data|deletion|delete|removal|erasure|opt[- ]?out|consumer|data subject(?: access)?|ccpa|cpra|gdpr|dsar|'
-                   r'personal (?:data|information)|(?:deletion|erasure|access|privacy) rights?) requests?\b'
-                   r'|\brequests? (?:to|for) (?:the )?(?:delete|deletion|remove|removal|erase|erasure|opt[- ]?out)\b')
 
 
 def under(domain, base):
@@ -213,14 +207,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    # A receipt from the broker's own domain, while this is the only open request there, is recorded even when it does not
-    # name the request: many brokers open a new ticket with no reference. Only a receipt that names a privacy request (a
-    # payment "pending" is not one), and only while the letter is out and waiting (sent, acknowledged), where it changes
-    # nothing but "acknowledged". It reads the text the reply rules read, less the words quoted from our own letter.
-    said = replies.without_our_words(text[:replies.READ_LIMIT], replies.our_letters(state, sent[ref])) if how == 'domain' else ''
-    receipt = (how == 'domain' and not bounce and sent[ref]['state'] in ('sent', 'acknowledged') and re.search(PRIVACY_REQUEST, said, re.I)
-               and replies.classify(said, state.get('learned', ())) == 'received')
-    if how == 'domain' and ref not in full and not threaded and not receipt and not (bounce and carries_sent_id(sent[ref], full)):
+    if how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
@@ -238,17 +225,6 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     # From the broker's own domain, or, where that domain is one anyone can sign up at, from the broker's own address only.
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
-    if receipt and ref not in full and not threaded and theirs:
-        # Mail that does not name the request is judged by its words, and no word list tells a privacy receipt from every
-        # other notice. So it sets only the label "they said received", which no deadline or follow-up reads; a number in
-        # it is shown, not kept, as the next letters would quote it to the broker as theirs.
-        request = state['requests'][ref]
-        request['state'] = 'acknowledged'
-        records.log(request, 'Reply: received (from their domain, without your reference).')
-        number = replies.their_ref(text, said)
-        return {'ref': ref, 'broker': broker['name'], 'kind': 'received', 'answer': None,
-                'meaning': replies.MEANING['received'] + ' It does not name your request; it came from ' + sender + ', their own domain, where this is your only open request.'
-                           + (' It gives the number ' + number + '; if that is their number for your request, run "list --theirs ' + ref + ' ' + number + '".' if number else '')}
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
         return replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
@@ -294,8 +270,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
     once for the senders and subjects, and downloads only the messages it reads. A reply is acted on only when it comes from the broker's
     own mail domain and names the request, answers in the thread of the letter (In-Reply-To, References), or is a bounce
     that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
-    name the request only sets the label "they said received", and only when it reads as a receipt of a privacy request;
-    any other, such as a receipt from a company you are also a customer of, is listed for you to read and changes nothing."""
+    name the request, such as a receipt from a company you are also a customer of, is listed for you to read and changes
+    nothing."""
     profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}

@@ -228,60 +228,16 @@ class HardeningTests(FdbCase):
         self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'draft'))
         self.assertNotIn('their_ref', request)
 
-    def test_the_receipt_check_reads_the_text_the_reply_rules_read(self):
-        # The subject and the start of the body are what the rules read; a receipt beyond that is not seen by either.
+    def test_mail_from_the_brokers_domain_that_does_not_name_the_request_changes_nothing(self):
+        # No word list tells a privacy receipt from every other notice they send, so such mail is listed for the person,
+        # as upstream does; the fork matches replies by the letter's thread instead.
         request = self.sent_request()
         domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
-        subject = 'Update on your account with us, from our customer care team'
-        phrase = ' We have received your privacy request.'
-        body = 'x' * (replies.READ_LIMIT - len(phrase) - 2) + phrase
-        found = self.read(request, 'domain', mail('privacy@' + domain, subject, body))
-        self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'sent'))
-
-    def test_a_receipt_from_the_brokers_domain_without_the_reference_is_recorded_and_nothing_else_is(self):
-        # Many brokers open a new ticket for a letter, with their own subject and no reference. A receipt changes nothing
-        # but "acknowledged"; any other answer from the domain may be about something else and is left for the person.
-        request = self.sent_request()
-        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
-        receipt = 'Thank you for contacting us. We have received your privacy request. Your ticket number is QSS8RCWHJX.'
-        found = self.read(request, 'domain', mail('privacy@' + domain, 'Privacy request received', receipt))
-        self.assertEqual((found['kind'], self.state['requests'][request['ref']]['state']), ('received', 'acknowledged'))
-        self.assertNotIn('their_ref', request, 'a number in mail that does not name the request is shown, not kept')
-        self.assertIn('list --theirs ' + request['ref'] + ' QSS8RCWHJX', found['meaning'])
-        self.assertIn('does not name your request', found['meaning'])
-        for body in ('Your information has been deleted.', 'Please send a copy of your passport.', 'Use our privacy portal to submit a request.'):
+        for body in ('We have received your privacy request. Your ticket number is QSS8RCWHJX.',
+                     'Your payment is pending. Ticket PAY-4471. For a privacy request, email our privacy team.'):
             found = self.read(request, 'domain', mail('privacy@' + domain, 'Your account', body))
-            self.assertEqual((found['kind'], self.state['requests'][request['ref']]['state']), ('unconfirmed', 'acknowledged'), body)
-        forged = 'Authentication-Results: mx.example.com; dmarc=fail header.from=' + domain + '\r\n'
-        other = self.sent_request()
-        found = self.read(other, 'domain', mail('privacy@' + self.state['brokers'][other['broker']]['email'].split('@')[1], 'Received', receipt, forged))
-        self.assertEqual((found['kind'], self.state['requests'][other['ref']]['state']), ('unconfirmed', 'sent'), 'a receipt that fails the provider\'s checks changes nothing')
-
-    def test_a_domain_receipt_must_name_a_privacy_request(self):
-        # Their billing or shop mail says "pending" or "received" too; without our reference it counts only when it names
-        # a privacy request ("privacy" alone is in every footer).
-        request = self.sent_request()
-        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
-        for body in ('Your payment is pending.', 'We have received your order. Ticket 4471.', 'Thank you for your purchase. Privacy Policy | Terms'):
-            found = self.read(request, 'domain', mail('billing@' + domain, 'Your account', body))
             self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'sent'), body)
-        for body in ('We have received your request to delete your personal information.', 'Your data subject access request is pending.', 'Your CCPA request has been received.'):
-            request = self.sent_request()
-            domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
-            found = self.read(request, 'domain', mail('privacy@' + domain, 'Update', body))
-            self.assertEqual((found['kind'], request['state']), ('received', 'acknowledged'), body)
-
-    def test_a_notice_that_only_mentions_privacy_sets_no_more_than_the_received_label(self):
-        # No word list tells every receipt from every other notice. Mail that does not name the request may set only the
-        # label "they said received", which no deadline or follow-up reads, and keeps nothing a later letter would quote.
-        request = self.sent_request()
-        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
-        before = {key: value for key, value in request.items() if key not in ('state', 'log')}
-        body = 'Your payment is pending. Ticket PAY-4471. For a privacy request, email our privacy team.'
-        found = self.read(request, 'domain', mail('billing@' + domain, 'Your account', body))
-        self.assertEqual((found['kind'], found['answer'], request['state']), ('received', None, 'acknowledged'))
-        self.assertEqual({key: value for key, value in request.items() if key not in ('state', 'log')}, before)
-        self.assertNotIn('their_ref', request)
+            self.assertNotIn('their_ref', request)
 
     def test_mail_your_provider_says_is_not_from_the_broker_changes_nothing(self):
         request = self.sent_request()
