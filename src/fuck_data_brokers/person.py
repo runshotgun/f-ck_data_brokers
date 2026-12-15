@@ -5,11 +5,13 @@ import re
 from . import errors, laws
 
 
-def set_profile(state, name, email, city, region, country, place, email2='', reply_only=False, alias_domain='', other_names=''):
+def set_profile(state, name, email, city, region, country, place, email2='', reply_only=False, alias_domain='', other_names='', plus_tag=''):
     """other_names: other names brokers may file you under (a name without accents, a former name), separated by commas.
     reply_only: `email` is a mailbox made only for these requests, so no broker can hold it. Letters then give
     brokers only the addresses in `email2` to find you by, and ask them not to add the new address to your records.
-    alias_domain: your own catch-all domain; each broker is then written from an address of its own there."""
+    alias_domain: your own catch-all domain; each broker is then written from an address of its own there.
+    plus_tag: a word for plus addressing on your own address (you+word@example.com): letters go from that address, and
+    each broker is asked to reply to an address of its own (you+broker@example.com), so its replies name it."""
     name = ' '.join(name.split()) if isinstance(name, str) else ''
     email, reply_only, alias_domain = str(email).strip(), reply_only is True, str(alias_domain or '').strip().lower().lstrip('@')
     others = [address.strip() for address in str(email2 or '').split(',') if address.strip()]  # brokers may hold several
@@ -17,16 +19,19 @@ def set_profile(state, name, email, city, region, country, place, email2='', rep
     names = [' '.join(n.split()) for n in str(other_names or '').split(',') if n.strip()]
     # Once each, ignoring case only: lower(), not casefold(), so Weiß and Weiss stay two spellings a broker may file you under.
     names = [n for i, n in enumerate(names) if n.lower() not in [m.lower() for m in names[:i]]]
-    other_names = ', '.join(names)
+    other_names, plus_tag = ', '.join(names), str(plus_tag or '').strip().lower().lstrip('+')
     checks = [(any(c.isalpha() for c in name), 'Enter your full legal name as you use it.'), (all(re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', address) for address in [email] + others), 'That does not look like an email address.'),
               (email.lower() not in (address.lower() for address in others), 'The other email has to be different from the first one.'),
               (all(any(c.isalpha() for c in n) for n in names), 'Each other name needs letters, such as a name without accents or a former name.'),
               (name.lower() not in (n.lower() for n in names), 'An other name has to be different from your full legal name.'), (place in laws.PLACES, 'Where you live must be one of: ' + ', '.join(laws.PLACES)),
               (email2 or not reply_only, 'An address used only for privacy requests needs the address brokers know as the other email, so they can find you.'),
-              (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.')]
+              (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.'),
+              (not plus_tag or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,29}', plus_tag), 'The plus word takes only letters, digits and dashes, such as privacy.'),
+              (not plus_tag or '+' not in email.split('@')[0], 'Give your address without a plus part; the tool adds one for each broker.'),
+              (not (plus_tag and alias_domain), 'Use either your own catch-all domain or a plus word, not both.')]
     if not all(fine for fine, _ in checks):
         raise errors.Oops(next(why for fine, why in checks if not fine))
-    state['profile'] = {'name': name, **({'other_names': other_names} if other_names else {}), 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}
+    state['profile'] = {'name': name, **({'other_names': other_names} if other_names else {}), 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), **({'plus_tag': plus_tag} if plus_tag else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}
     return state['profile']
 
 
@@ -42,14 +47,34 @@ def own_emails(profile):
 LEGAL = {'inc', 'llc', 'ltd', 'pty', 'limited', 'co', 'corp', 'corporation', 'lp', 'llp', 'plc', 'gmbh', 'bv', 'sa', 'and', 'its', 'the', 'of', 'subsidiaries', 'affiliates', 'formerly'}
 
 
+def broker_words(broker):
+    """A broker's name as an address part: up to three words joined with "-", legal words left out."""
+    words = [w for w in re.findall(r'[a-z0-9]+', str(broker.get('name', '')).lower().replace('.', '')) if w not in LEGAL]
+    return '-'.join(words[:3])[:40].strip('-') or 'broker'
+
+
+def plus_address(profile, word):
+    local, domain = profile['email'].rsplit('@', 1)
+    return local + '+' + word + '@' + domain
+
+
 def for_broker(profile, broker):
     """With your own catch-all domain, each broker gets an address of its own, such as spokeo@optout.example.com, named after it: mail
-    sold on from it names the broker that sold it. It is reply-only: the letter still finds you by the addresses brokers know."""
+    sold on from it names the broker that sold it. It is reply-only: the letter still finds you by the addresses brokers know.
+    With a plus word, the letter goes from you+word@ (one "send mail as" address in your mail provider) and asks the
+    broker to reply to you+spokeo@: the provider files that in your own mailbox, and the reply names the broker."""
+    if profile.get('plus_tag'):
+        return {**profile, 'email': plus_address(profile, broker_words(broker)), 'sender': plus_address(profile, profile['plus_tag']),
+                'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}
     if not profile.get('alias_domain'):
         return profile
-    words = [w for w in re.findall(r'[a-z0-9]+', str(broker.get('name', '')).lower().replace('.', '')) if w not in LEGAL]
-    local = '-'.join(words[:3])[:40].strip('-') or 'broker'
-    return {**profile, 'email': local + '@' + profile['alias_domain'], 'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}
+    return {**profile, 'email': broker_words(broker) + '@' + profile['alias_domain'], 'email2': ', '.join(lookup_emails(profile)), 'reply_only': True}
+
+
+def sending(profile):
+    """The From address of a letter, and the Reply-To address when replies go elsewhere ('' when they do not)."""
+    sender = profile.get('sender') or profile['email']
+    return sender, profile['email'] if sender != profile['email'] else ''
 
 
 def lookup_emails(profile):
@@ -59,7 +84,7 @@ def lookup_emails(profile):
 
 
 def reply_only_note(profile):
-    return ('I am writing from ' + profile['email'] + ', an address I use only for privacy requests. It is not in your records; '
+    return (('Please reply to ' if sending(profile)[1] else 'I am writing from ') + profile['email'] + ', an address I use only for privacy requests. It is not in your records; '
             'please do not add it to them or link it to me, and use it only to reply to this request.') if profile.get('reply_only') else ''
 
 

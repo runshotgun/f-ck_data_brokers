@@ -10,7 +10,7 @@ import ssl
 import time
 from email.message import EmailMessage
 
-from . import addresses, errors, mailsettings, storage
+from . import addresses, errors, mailsettings, person, storage
 
 
 SMTP_HELP = ('Sending from here uses your own free mailbox. Create an "app password" in your email account\'s security settings '
@@ -78,7 +78,9 @@ POLICY = MailPolicy()
 
 def make_email(profile, to, subject, body, cte=None):
     message = EmailMessage(policy=POLICY)
-    message['From'], message['To'], message['Subject'] = profile['email'], to, subject
+    (message['From'], reply_to), message['To'], message['Subject'] = person.sending(profile), to, subject
+    if reply_to:  # a plus word: the letter goes from one address, and the broker's reply to one of its own
+        message['Reply-To'] = reply_to
     message.set_content(body, cte=cte)
     return message
 
@@ -93,7 +95,7 @@ def write_draft(profile, to, subject, body, ref, label):
 
 
 def ready_message(profile, item, copy=False):
-    message = make_email({**profile, 'email': item.get('sender') or profile['email']}, item['to'], item['subject'], item['body'])
+    message = make_email({**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': item.get('sender')}, item['to'], item['subject'], item['body'])
     if copy and message['From'] != profile['email']:
         message['Bcc'] = profile['email']  # SMTP does not file a copy in Sent
     message['Date'] = email.utils.formatdate()

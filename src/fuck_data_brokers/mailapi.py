@@ -14,20 +14,23 @@ def message_id(value):
     return quote(value, safe='')
 
 
-def thread_values(headers):
-    """Every In-Reply-To and References value in a provider's list of header names and values, in one line. A mail can
-    carry a field twice; each copy is kept, so a thread that names the letters of two requests is seen as such."""
-    return ' '.join(str(entry.get('value') or '') for entry in headers or () if str(entry.get('name') or '').lower() in ('in-reply-to', 'references'))
+THREAD, RECIPIENTS = ('in-reply-to', 'references'), ('to', 'cc', 'delivered-to')
+
+
+def header_values(headers, names):
+    """Every value of the named fields in a provider's list of header names and values, in one line. A mail can carry a
+    field twice; each copy is kept, so a thread that names the letters of two requests is seen as such."""
+    return ' '.join(str(entry.get('value') or '') for entry in headers or () if str(entry.get('name') or '').lower() in names)
 
 
 def message_list(read):
     """Turn incomplete provider metadata into a brief error without exposing mail or sign-in data."""
     def checked(client, since):
         try:
-            for sender, subject, ident, arrived, thread, download in read(client, since):
-                if not all(value is None or isinstance(value, str) for value in (sender, subject, ident, thread)):
+            for sender, subject, ident, arrived, thread, recipients, download in read(client, since):
+                if not all(value is None or isinstance(value, str) for value in (sender, subject, ident, thread, recipients)):
                     raise ValueError()
-                yield sender, subject, ident, arrived, thread or '', download
+                yield sender, subject, ident, arrived, thread or '', recipients or '', download
         except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
             raise errors.Oops('Unexpected message details from ' + client.host + '. Stopped reading mail.') from None
     return checked

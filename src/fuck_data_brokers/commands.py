@@ -102,7 +102,7 @@ def do_setup(state, mail=None, remember=False):
         index = 0
         try:
             person.set_profile(state, old['name'], old['email'], old['city'], old['region'], old['country'], old['place'], '' if old['email2'].strip() == '-' else old['email2'],
-                               old.get('reply_only') is True, old.get('alias_domain', ''), old.get('other_names', ''))
+                               old.get('reply_only') is True, old.get('alias_domain', ''), old.get('other_names', ''), old.get('plus_tag', ''))
             break
         except errors.Oops as problem:
             print('\n' + str(problem) + ' Try again; press Enter to keep an answer.\n')
@@ -119,6 +119,20 @@ def do_setup(state, mail=None, remember=False):
         print('\n' + person.DROP_TIP)
     if mail:
         configure(saved, mail, remember)
+
+
+def do_plus(state, word):
+    """setup --plus WORD: letters go from you+WORD@ and each broker is asked to reply to you+broker@; "-" switches it off.
+    A flag, not a setup question, so the rest of the profile stays as it is."""
+    old = person.need_profile(state)
+    keep = {key: old.get(key, '') for key in ('name', 'email', 'city', 'region', 'country', 'place', 'email2', 'alias_domain', 'other_names')}
+    saved = person.set_profile(state, reply_only=old.get('reply_only') is True, plus_tag='' if word.strip() == '-' else word, **keep)
+    print('Letters go from ' + person.plus_address(saved, saved['plus_tag']) + '. Add it to your mail provider as a "send mail as" address, or the provider may '
+          'send from your plain address. Each broker is asked to reply to an address of its own, such as ' + person.plus_address(saved, 'spokeo') + '.'
+          if saved.get('plus_tag') else 'Plus addressing is off. Letters go from ' + saved['email'] + '.')
+    rewritten = tracker.redraft(state)
+    if rewritten:
+        print(str(len(rewritten)) + ' letter' + 's' * (len(rewritten) != 1) + ' not sent yet now carry these details.')
 
 
 def do_import(state):

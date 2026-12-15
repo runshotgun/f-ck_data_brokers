@@ -13,8 +13,8 @@ def configure(state, choice):
         print('SimpleLogin is off. Future direct mail uses your normal sender.')
         return
     profile = person.need_profile(state)
-    if profile.get('alias_domain'):
-        raise errors.Oops('Clear the catch-all domain in setup before enabling SimpleLogin.')
+    if profile.get('alias_domain') or profile.get('plus_tag'):
+        raise errors.Oops('Clear the catch-all domain or plus word in setup before enabling SimpleLogin.')
     if choice != 'auto' and not re.fullmatch('[1-9][0-9]{0,17}', choice):
         raise errors.Oops('Use setup --simplelogin auto, a numeric alias ID, or off.')
     state['simplelogin'] = {'mailbox': profile['email'], 'choice': choice}
@@ -42,7 +42,7 @@ def route(state, item):
         return item
     profile = state['profile']
     mailbox = profile['email']
-    if mailbox.lower() != config['mailbox'].lower() or profile.get('alias_domain'):
+    if mailbox.lower() != config['mailbox'].lower() or profile.get('alias_domain') or profile.get('plus_tag'):
         raise errors.Oops('Your sender changed. Configure SimpleLogin again before sending.')
     request = state['requests'][item['ref']]
     broker = request['broker']

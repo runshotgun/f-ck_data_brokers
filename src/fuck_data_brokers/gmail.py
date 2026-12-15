@@ -108,7 +108,7 @@ class Gmail:
     @mailapi.message_list
     def messages(self, since):
         query = {'labelIds': 'INBOX', 'q': 'after:' + str(max(0, int(since))), 'maxResults': 100}
-        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID', 'In-Reply-To', 'References']}, doseq=True)
+        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID', 'In-Reply-To', 'References', 'To', 'Cc', 'Delivered-To']}, doseq=True)
         visited = set()
         while True:
             page = mailapi.request(self.host, self.base + '/messages?' + urlencode(query), self.headers)
@@ -116,8 +116,9 @@ class Gmail:
                 path = self.base + '/messages/' + mailapi.message_id(item['id'])
                 head = mailapi.request(self.host, path + '?' + metadata, self.headers)
                 fields = {entry['name'].lower(): entry['value'] for entry in head['payload']['headers']}
-                thread = mailapi.thread_values(head['payload']['headers'])  # the letters it answers, every copy of each field
+                thread = mailapi.header_values(head['payload']['headers'], mailapi.THREAD)  # the letters it answers, every copy of each field
                 yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000, thread,
+                       mailapi.header_values(head['payload']['headers'], mailapi.RECIPIENTS),
                        lambda path=path: self.download(path))
             token = page.get('nextPageToken')
             if not token:

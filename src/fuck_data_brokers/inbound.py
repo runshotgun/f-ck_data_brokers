@@ -105,10 +105,30 @@ def answers_letter(request, ids):
     return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
 
 
-def thread_of(message):
-    """Every In-Reply-To and References value of a parsed mail, in one line. A mail can carry a field twice; each copy
-    is kept, so the resolver sees all the letters the mail names (a lookup by name gives only the first copy)."""
-    return ' '.join(str(value) for name in ('In-Reply-To', 'References') for value in message.get_all(name) or ())
+def thread_of(message, names=('In-Reply-To', 'References')):
+    """Every value of the named fields (by default the thread: In-Reply-To and References) of a parsed mail, in one line.
+    A mail can carry a field twice; each copy is kept, so the resolver sees all the letters the mail names (a lookup by
+    name gives only the first copy)."""
+    return ' '.join(str(value) for name in names for value in message.get_all(name) or ())
+
+
+RECIPIENTS = ('To', 'Cc', 'Delivered-To')
+
+
+def unplussed(address):
+    """An address without its plus part: you+spokeo@example.com is you@example.com."""
+    local, at, domain = str(address).lower().rpartition('@')
+    return local.split('+', 1)[0] + at + domain if at else str(address).lower()
+
+
+def plus_words(mine, recipients):
+    """The plus words of your own addresses that a mail was sent to, such as "spokeo" for you+spokeo@example.com."""
+    found = set()
+    for address in re.findall(r'[^\s<>,;:"()]+@[^\s<>,;:"()]+', str(recipients or '').lower()):
+        local, domain = address.rsplit('@', 1)
+        if '+' in local and unplussed(address) in mine:
+            found.add(local.split('+', 1)[1])
+    return found
 
 
 def answered_ref(sent, *values):
@@ -164,8 +184,9 @@ def unreadable(state, sent, seen, ref, raw, problem):
 
 
 def yours(profile, mine, sender):
-    """Mail you sent: from one of your addresses, or your own copy of a letter sent from a per-broker address."""
-    return sender in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
+    """Mail you sent: from one of your addresses (also with a plus word), or your own copy of a letter sent from a
+    per-broker address."""
+    return unplussed(sender) in mine or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
@@ -281,7 +302,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if domain and request['state'] not in CLOSED and domain not in SHARED_MAIL | {a.split('@')[-1] for a in mine}:
             domains.setdefault(domain, []).append(ref)
 
-    def match_header(sender, subject, ident, arrived, thread=''):
+    def match_header(sender, subject, ident, arrived, thread='', recipients=''):
         sender = addresses.sender(sender)
         if (ident or '').strip() in seen or yours(profile, mine, sender):
             return None
@@ -291,11 +312,17 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         ref = answered_ref(sent, thread)  # a reply whose subject they changed still names the letter it answers
         if ref:
             return ref, 'thread', None
+        # Sent to the address of its own that a letter asked the broker to reply to (you+spokeo@). The word is easy to
+        # guess, so the reply is acted on only from the broker's own domain or with the letter's ID (read_message).
+        words = plus_words(mine, recipients)
+        tagged = [r for r, request in sent.items() if person.broker_words(state['brokers'][request['broker']]) in words]
+        if len(tagged) == 1:
+            return tagged[0], 'tag', None
         refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
         if sender.split('@')[0] in DAEMONS:
             return None, 'bounce', refs[0] if len(refs) == 1 else None
-        if len(refs) == 1:
-            return refs[0], 'domain', None
+        if len(refs) == 1:  # sent to the address letters go from (you+privacy@), it answers a letter of that broker
+            return refs[0], 'tag' if profile.get('plus_tag') in words else 'domain', None
 
     def consume(pick, raw):
         ref, how, fallback = pick
@@ -312,8 +339,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if settings.get('transport') in cloudmail.PROVIDERS:
             if sent:
                 client = cloudmail.connect(settings, interactive)
-                for sender, subject, ident, arrived, thread, download in client.messages(first - clock.DAY):
-                    pick = match_header(sender, subject, ident, arrived, thread)
+                for sender, subject, ident, arrived, thread, recipients, download in client.messages(first - clock.DAY):
+                    pick = match_header(sender, subject, ident, arrived, thread, recipients)
                     if pick:
                         consume(pick, download())
             return out
@@ -328,19 +355,19 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                     if missing is not None:  # a typo in FDB_IMAP_FOLDERS would otherwise read nothing without a word
                         missing.append(folder)
                     continue
-                # One search for everything since the first letter went out, and five header lines of each; the matching is
+                # One search for everything since the first letter went out, and eight header lines of each; the matching is
                 # done here. Two requests to the server however many letters are out, and a message read before is not
                 # downloaded again. Nothing that came before a letter is an answer to it.
                 status, found_ids = box.search(None, 'SINCE', imap_day(first)) if sent else ('OK', [b''])
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
                 wanted = []
                 for start in range(0, len(numbers), 500):
-                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)])')[1]:
+                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head))
+                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS))
                         except Exception:
                             continue
                         if pick:

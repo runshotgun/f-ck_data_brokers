@@ -1,0 +1,125 @@
+"""Plus addressing: letters go from you+word@, each broker is asked to reply to you+broker@, and the inbox reads that
+address to know which request a reply is about. Made-up names and addresses only."""
+
+import contextlib
+import email
+import email.policy
+import io
+import os
+from pathlib import Path
+from unittest import mock
+
+from fuck_data_brokers import cli, errors, gmail, inbound, mailapi, mailsettings, mcp_server, pages, person, storage, tracker
+
+from . import test_inbox
+from .support import FdbCase
+
+
+class PlusTagTests(FdbCase):
+    raw_mail, imap_server = test_inbox.InboxTests.raw_mail, test_inbox.InboxTests.imap_server  # the same stand-in mailbox, without its tests
+
+    def tagged_request(self):
+        request = self.sent_request()
+        self.state['profile']['plus_tag'] = 'privacy'
+        broker = self.state['brokers'][request['broker']]
+        return request, broker, 'avery+' + person.broker_words(broker) + '@example.com'
+
+    def read(self, request, box):
+        Mailbox, calls = self.imap_server({request['ref']: box})
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            return inbound.inbox(self.state, 'app-password-for-test', Mailbox), calls
+
+    def test_the_profile_takes_one_plain_word_and_never_with_a_catch_all_domain(self):
+        base = ('Avery Exampleton', 'avery@example.com', '', '', '', 'california')
+        self.assertEqual(person.set_profile(self.state, *base, plus_tag=' +Privacy ')['plus_tag'], 'privacy')
+        for args, kwargs in ((base, {'plus_tag': 'two words'}), (base, {'plus_tag': 'privacy', 'alias_domain': 'optout.example.net'}),
+                             (('Avery Exampleton', 'avery+old@example.com', '', '', '', 'california'), {'plus_tag': 'privacy'})):
+            with self.subTest(args=args, kwargs=kwargs), self.assertRaises(errors.Oops):
+                person.set_profile(self.state, *args, **kwargs)
+
+    def test_a_letter_goes_from_the_plus_word_and_asks_for_replies_at_the_brokers_own_address(self):
+        self.person()
+        person.set_profile(self.state, **{**{k: self.state['profile'].get(k, '') for k in ('name', 'email', 'city', 'region', 'country', 'place')}, 'plus_tag': 'privacy'})
+        request = tracker.prepare(self.state, 1)[0]
+        reply_to = 'avery+' + person.broker_words(self.state['brokers'][request['broker']]) + '@example.com'
+        draft = email.message_from_bytes(Path(request['draft']).read_bytes(), policy=email.policy.default)
+        self.assertEqual((draft['From'], draft['Reply-To']), ('avery+privacy@example.com', reply_to))
+        self.assertIn('Please reply to ' + reply_to, request['body'])
+        self.assertIn('avery@example.com', request['body'], 'the address brokers know still finds the person')
+        self.assertIn('avery+privacy@example.com', Path(pages.write_send_page(self.state)).read_text(encoding='utf-8'), 'the send page names the From')
+        seen, server, no_wait = self.mail_server()
+        with server, no_wait, mock.patch.dict(os.environ, {'FDB_SMTP_HOST': 'mail.example.com', 'FDB_SMTP_PASS': 'app-password-for-test'}):
+            self.assertEqual(len(tracker.send_all(self.state)), 1)
+        sent = seen['messages'][0]
+        self.assertEqual((sent['From'], sent['Reply-To'], sent['Bcc']), ('avery+privacy@example.com', reply_to, 'avery@example.com'))
+
+    def test_setup_plus_changes_only_the_plus_word_and_the_assistant_keeps_it(self):
+        person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', 'Sampleville', 'CA', 'USA', 'california', other_names='Avery Example')
+        storage.save(self.state)
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(['setup', '--plus', 'privacy']), 0)
+        profile = storage.load()['profile']
+        self.assertEqual((profile['plus_tag'], profile['other_names'], profile['city']), ('privacy', 'Avery Example', 'Sampleville'))
+        self.assertIn('avery+privacy@example.com', shown.getvalue())
+        reply = mcp_server.mcp_reply({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'fdb_setup', 'arguments': {
+            'name': 'Avery Exampleton', 'email': 'avery@example.com', 'place': 'california'}}})['result']
+        self.assertFalse(reply['isError'], reply)
+        self.assertEqual(storage.load()['profile']['plus_tag'], 'privacy', 'left out by the assistant: kept as the person set it')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['setup', '--plus', '-']), 0)
+        self.assertNotIn('plus_tag', storage.load()['profile'])
+
+    def test_a_reply_to_the_brokers_plus_address_from_its_own_domain_needs_no_reference(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We found no records matching your details.', '<r1@x>', headers={'To': tag})})
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'no_record')])
+        self.assertEqual(request['state'], 'no_record')
+
+    def test_the_same_reply_to_the_plain_address_keeps_the_upstream_rule(self):
+        request, broker, _ = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        found, _ = self.read(request, {b'1': self.raw_mail('privacy@' + domain, 'Your data', 'We found no records matching your details.', '<r1@x>', headers={'To': 'avery@example.com'})})
+        self.assertEqual([item['kind'] for item in found], ['unconfirmed'], 'no reference, no tag: listed, nothing changed')
+        self.assertEqual(request['state'], 'sent')
+
+    def test_a_reply_to_the_brokers_plus_address_from_another_domain_is_listed_with_the_broker_named(self):
+        # The word is easy to guess, so mail from anyone else changes nothing; the person reads it.
+        request, broker, tag = self.tagged_request()
+        found, _ = self.read(request, {b'1': self.raw_mail('agent@contractor.example', 'Your data', 'We have deleted it.', '<r1@x>', headers={'Delivered-To': tag})})
+        self.assertEqual([(item['ref'], item['kind'], item['broker']) for item in found], [(request['ref'], 'stranger', broker['name'])])
+        self.assertEqual(request['state'], 'sent')
+
+    def test_mail_to_the_sending_address_from_the_brokers_domain_names_its_only_open_request(self):
+        request, broker, _ = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        found, _ = self.read(request, {b'1': self.raw_mail('support@' + domain, 'Ticket 4471', 'We have deleted your information.', '<r1@x>', headers={'To': 'Avery <avery+privacy@example.com>'})})
+        self.assertEqual([item['kind'] for item in found], ['done'])
+
+    def test_your_own_copy_from_a_plus_address_is_yours(self):
+        request, _, tag = self.tagged_request()
+        found, calls = self.read(request, {b'1': self.raw_mail('avery+privacy@example.com', request['subject'], 'Please delete my data.', '<own@x>', headers={'Reply-To': tag})})
+        self.assertEqual(found, [])
+        self.assertNotIn(('fetch', '(BODY.PEEK[])'), calls, 'never downloaded')
+
+    def test_gmail_and_graph_give_the_recipients(self):
+        request, broker, tag = self.tagged_request()
+        domain = broker['email'].split('@')[1]
+        raw = ('From: privacy@' + domain + '\r\nTo: ' + tag + '\r\nSubject: Your data\r\nMessage-ID: <reply>\r\n\r\nWe have deleted your record.').encode()
+        mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
+        head = {'internalDate': '1780000000000', 'payload': {'headers': [
+            {'name': 'From', 'value': 'privacy@' + domain}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
+            {'name': 'Delivered-To', 'value': tag}]}}
+        with mock.patch.dict(os.environ, {'FDB_GMAIL_ACCESS_TOKEN': 'fake'}), \
+                mock.patch.object(mailapi, 'request', side_effect=[{'emailAddress': 'avery@example.com'}, {'messages': [{'id': 'one'}]}, head, {'raw': gmail.encoded(raw)}]) as api:
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertIn('metadataHeaders=Delivered-To', api.call_args_list[2].args[1])
+        request['state'] = 'sent'
+        self.state['read'] = []
+        mailsettings.save({'transport': 'graph', 'tenant': 'common', 'client_id': 'desktop', 'email': 'avery@example.com'})
+        meta = {'from': {'emailAddress': {'address': 'privacy@' + domain}}, 'subject': 'Your data', 'id': '1', 'internetMessageId': '<reply2>',
+                'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': [{'name': 'To', 'value': tag}]}
+        with mock.patch.dict(os.environ, {'FDB_GRAPH_ACCESS_TOKEN': 'fake'}), \
+                mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': [meta]}, raw.replace(b'<reply>', b'<reply2>')]):
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertEqual(request['state'], 'done')

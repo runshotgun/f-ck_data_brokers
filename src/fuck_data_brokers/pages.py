@@ -43,7 +43,7 @@ def write_send_page(state):
             continue
         link, paste = mail_link(to, subject, body)
         # A mail link cannot choose the From address, and the letter says which one it is written from
-        sender = person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']])['email']
+        sender = person.sending(person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']]))[0]
         own = '' if sender == state['profile']['email'] else '<p><b>From:</b> ' + e(sender) + ' <button data-copy="' + e(sender) + '">Copy from address</button></p>'
         kind = '' if item['label'] == 'request' else ' <small>' + e(records.mail_label(item['label'])) + '</small>'
         # Several emails for one request: REF:LABEL is what sent and skip take for this one.

@@ -148,7 +148,7 @@ def send_all(state, limit=20, password=None, interactive=False):
     An address the server refuses is a bounce, as if they had written back, and never holds up the rest."""
     profile = person.need_profile(state)
     items, done = send_queue(state, limit), []
-    items = [dict(i, sender=person.for_broker(profile, state['brokers'][state['requests'][i['ref']]['broker']])['email']) for i in items]
+    items = [dict(i, **dict(zip(('sender', 'reply_to'), person.sending(person.for_broker(profile, state['brokers'][state['requests'][i['ref']]['broker']]))))) for i in items]
 
     def accepted(item, bounced=False):
         request = state['requests'][item['ref']]
