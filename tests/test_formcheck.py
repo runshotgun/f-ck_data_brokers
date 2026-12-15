@@ -250,6 +250,11 @@ class FormCheckTests(FdbCase):
         # Review R15: Gmail ignores dots (a link with the dotless address is yours), and two query values are never one address.
         gmail = dict(mine, email='a.very+word@gmail.com', email2='', sender='', mailbox='a.very@gmail.com')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request?e=avery%40gmail.com', broker, gmail), '')
+        # Review R16.1: an apostrophe is part of an address (o'connor@), as the upstream check knew.
+        irish = dict(mine, email2="avery.o'connor@example.com")
+        for address in ("avery.o'connor@example.com", "avery.o'connor+x@example.com"):
+            link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
         public = 'https://broker1.example.com/request?source=avery+portal&help=helpdesk%40gmail.com'
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + public, broker, gmail), public)
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')

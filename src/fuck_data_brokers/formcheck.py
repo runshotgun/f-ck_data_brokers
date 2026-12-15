@@ -90,7 +90,8 @@ def strangers_forms(text, broker):
 
 
 # An address in a decoded link: the separators of a URL and its query end it, so two values never read as one address.
-LINK_ADDRESS = re.compile(r'[^\s@&=?#/;,:<>"\'()\[\]]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+')
+# An apostrophe stays inside (o'connor@); a quote around an address is cut off where the address is compared.
+LINK_ADDRESS = re.compile(r'[^\s@&=?#/;,:<>"()\[\]]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+')
 
 
 def form_link(text, broker, profile, ref=''):
@@ -100,7 +101,8 @@ def form_link(text, broker, profile, ref=''):
     # Each address of yours counts in any plus form: the From (you+privacy@), a plus word you used before, and the bare
     # mailbox that Microsoft sends from ('mailbox'). A broker can build the link from any address one of its letters showed.
     # Each address in the link is compared as a mailbox key (person.mailbox_key), so the plus part and Gmail's dots do not matter.
-    mine = {person.mailbox_key(v) for v in ','.join(filter(None, (profile.get(k) for k in ('email', 'email2', 'sender', 'mailbox')))).split(',') if '@' in v}
+    exact = {v.strip().lower() for v in ','.join(filter(None, (profile.get(k) for k in ('email', 'email2', 'sender', 'mailbox')))).split(',') if '@' in v}
+    mine = {person.mailbox_key(v) for v in exact}  # exact addresses are also found as plain text, as upstream did
     best, score = '', -1
     for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
         url = found.group(0).rstrip('.,;:!?')
@@ -108,7 +110,7 @@ def form_link(text, broker, profile, ref=''):
         while len(levels) < 5 and urllib.parse.unquote(levels[-1]) != levels[-1]:  # a return link inside the link is encoded once more
             levels.append(urllib.parse.unquote(levels[-1]))
         plain = '\n'.join(levels).lower()  # each level is checked: a later decode can change the address itself
-        if not form_host_allowed(url, broker) or any(person.mailbox_key(a) in mine for a in LINK_ADDRESS.findall(plain)) or (ref and ref.lower() in plain):
+        if not form_host_allowed(url, broker) or any(v in plain for v in exact) or any(person.mailbox_key(a.strip("'")) in mine for a in LINK_ADDRESS.findall(plain)) or (ref and ref.lower() in plain):
             continue
         before = text[max(0, found.start() - 120):found.start()].lower()
         points = 3 * bool(re.search(r'delet|eras', before)) + bool(re.search(r'form|portal|request|privacy', before + url.lower())) - bool(re.search(r'opt.?out|unsubscribe', before))
