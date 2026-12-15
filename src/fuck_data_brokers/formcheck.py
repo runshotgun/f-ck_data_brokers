@@ -100,12 +100,10 @@ def form_link(text, broker, profile, ref=''):
     best, score = '', -1
     for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
         url = found.group(0).rstrip('.,;:!?')
-        plain = url
-        for _ in range(5):  # a return link inside the link is encoded once more for each level; read the innermost one
-            plain, last = urllib.parse.unquote(plain), plain
-            if plain == last:
-                break
-        plain = plain.lower()
+        levels = [urllib.parse.unquote(url)]
+        while len(levels) < 5 and urllib.parse.unquote(levels[-1]) != levels[-1]:  # a return link inside the link is encoded once more
+            levels.append(urllib.parse.unquote(levels[-1]))
+        plain = '\n'.join(levels).lower()  # each level is checked: a later decode can change the address itself
         if not form_host_allowed(url, broker) or yours.search(plain) or (ref and ref.lower() in plain):
             continue
         before = text[max(0, found.start() - 120):found.start()].lower()

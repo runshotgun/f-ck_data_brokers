@@ -243,6 +243,10 @@ class FormCheckTests(FdbCase):
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested, broker, mine), '')
         nested_ref = 'https://broker1.example.com/login?returnTo=' + urllib.parse.quote(urllib.parse.quote('/form/req-1a2b3c4d', safe=''), safe='')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested_ref, broker, mine, 'req-1a2b3c4d'), '')
+        # Review R14.1: an address with "%" in it changes at the next decode, so every level is checked.
+        odd = dict(mine, email2='avery%2Fwork@example.net')
+        link = 'https://broker1.example.com/request?email=' + urllib.parse.quote('avery%2Fwork@example.net')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, odd), '')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/r?e=zavery%40example.net', broker, mine),
                          'https://broker1.example.com/r?e=zavery%40example.net', 'another domain is not yours')
