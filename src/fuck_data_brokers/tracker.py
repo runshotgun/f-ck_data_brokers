@@ -340,20 +340,13 @@ def routine(state, limit=20, send=False, read=False):
     done['letters_written'] = len(prepare(state, limit))
     prepare_forms(state, limit)
     if read:
-        found, missing, stopped = [], [], None
         try:
-            found = inbound.inbox(state, missing=missing, found=found)
+            missing = []
+            inbound.inbox(state, missing=missing)
+            if missing:
+                done['notes'].append(inbound.MISSING_FOLDERS + ', '.join(missing))
         except Exception as problem:  # whatever went wrong there, the rest of the run still happens
-            stopped = (str(problem) or type(problem).__name__)[:200]
-        if stopped is None or found:
-            done['notes'].append(str(len(found)) + ' new replies read from your mailbox.')
-        if stopped is not None:
-            done['notes'].append(('Your mailbox was not read to the end: ' if found else 'Your mailbox was not read: ') + stopped)
-        # Each mail is read once and then marked as read, also before a stop, so a scheduled run says what each one is, as
-        # "inbox" does: mail it only lists (a reply that does not name your request) waits for you, and no later run shows it.
-        done['notes'] += [item['broker'] + ' (' + item['ref'] + '): ' + item['meaning'] for item in found]
-        if missing:
-            done['notes'].append(inbound.MISSING_FOLDERS + ', '.join(missing))
+            done['notes'].append('Your mailbox was not read to the end: ' + (str(problem) or type(problem).__name__)[:200])
     chased = chase(state)
     done['forms_waiting'] = sum(1 for r in state['requests'].values() if records.form_waiting(r))
     done['reminders_written'], done['complaints_ready'] = len(chased['reminders']), len(chased['complaints'])
@@ -365,6 +358,11 @@ def routine(state, limit=20, send=False, read=False):
         else:
             done['sent'] = send_all(state, max(limit, 20))  # letters already waiting go out whatever today's limit for new ones
             done['waiting_to_send'] = len(records.unsent(state))
+    # Each mail is marked as read once, so the run says what each one is, as "inbox" does: mail it only lists (a reply that
+    # does not name your request) waits for you. Taken last: a run that stops before this (a failed send) leaves them for the next.
+    shown = inbound.take_unshown(state)
+    if read or shown:
+        done['notes'] += [str(len(shown)) + ' new replies read from your mailbox.'] + [item['broker'] + ' (' + item['ref'] + '): ' + item['meaning'] for item in shown]
     return done
 
 

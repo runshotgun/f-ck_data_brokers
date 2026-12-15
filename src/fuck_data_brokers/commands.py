@@ -344,17 +344,13 @@ def do_chase(state):
 
 
 def do_inbox(state):
-    missing, found = [], []
-    try:
-        if mailsettings.load(person.need_profile(state)).get('transport') in cloudmail.PROVIDERS:
-            found = inbound.inbox(state, missing=missing, interactive=True, found=found)
-        else:
-            inbound.imap_host(state['profile'])
-            found = inbound.inbox(state, mail_password(state['profile'], 'IMAP'), missing=missing, found=found)
-    except Exception:  # mail read before the stop is marked as read and no later run shows it, so it is shown before the error
-        if found:
-            print('\n\n'.join(item['broker'] + ': ' + item['meaning'] for item in found) + '\n\nReading stopped after these:')
-        raise
+    missing = []
+    if mailsettings.load(person.need_profile(state)).get('transport') in cloudmail.PROVIDERS:
+        inbound.inbox(state, missing=missing, interactive=True)
+    else:
+        inbound.imap_host(state['profile'])
+        inbound.inbox(state, mail_password(state['profile'], 'IMAP'), missing=missing)
+    found = inbound.take_unshown(state)  # also replies an earlier run read and did not show, as it stopped first
     print('\n\n'.join(item['broker'] + ': ' + item['meaning'] for item in found) or 'No new replies.')
     if missing:
         print('\n' + inbound.MISSING_FOLDERS + ', '.join(missing))

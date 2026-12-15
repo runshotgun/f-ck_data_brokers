@@ -37,6 +37,10 @@ def message_list(read):
     return checked
 
 
+class TooLarge(errors.Oops):
+    """A response over the size limit: for one message, the reader lists it once and reads the rest."""
+
+
 class Rejected(errors.Oops):
     def __init__(self, service, status, body):
         self.status = status
@@ -60,7 +64,7 @@ def request(host, path, headers, body=None, expect=(200,), raw=False, limit=1024
         if response.status not in expect:
             raise Rejected(host, response.status, data[:8192])
         if len(data) > limit:
-            raise errors.Oops('Response from ' + host + ' was too large.')
+            raise TooLarge('Response from ' + host + ' was too large.')
         if raw:
             return data
         value = json.loads(data)

@@ -13,7 +13,7 @@ import socket
 import ssl
 import time
 
-from . import addresses, clock, cloudmail, errors, mailsettings, outbound, person, replies
+from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies
 
 
 reading_server = mailsettings.reading_server
@@ -162,6 +162,12 @@ def believed_bounce(profile, request, broker, sender, full, forged=False):
     return home not in SHARED_MAIL and under(domain, home)
 
 
+def take_unshown(state):
+    """The replies read but not shown yet, oldest first; it empties the list. Each command that shows replies takes them
+    only once its own work is done, so a stop before that keeps them for the next one: a reply is marked as read once."""
+    return state.pop('unshown', [])
+
+
 def unreadable(state, sent, seen, ref, raw, problem):
     """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
     the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
@@ -284,7 +290,7 @@ def imap_folder(name):
     return '"' + wire.replace('\\', '\\\\').replace('"', '\\"') + '"' if re.search(r'[ "\\]', wire) else wire
 
 
-def inbox(state, password=None, connect=None, missing=None, interactive=False, found=None):
+def inbox(state, password=None, connect=None, missing=None, interactive=False):
     """Read the brokers' replies straight from your own mailbox, the way a mail app does: this computer to your
     provider, nobody in between. It only looks, it changes nothing there, and it asks only for mail about your requests:
     mail whose subject carries one of your references, bounces, whose copy of your letter carries one, and mail from the
@@ -295,9 +301,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False, f
     that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
     name the request, such as a receipt from a company you are also a customer of, is listed for you to read and changes
     nothing."""
-    # Each mail read is marked as read, also when a later one stops the run (a dropped line, a message too big to download).
-    # A caller that passes its own found list keeps what was read before the stop, to show it: no later run reads it again.
-    profile, out, seen = person.need_profile(state), [] if found is None else found, set(state.get('read', []))
+    profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}
     domains = {}
@@ -334,14 +338,19 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False, f
         if len(tagged) == 1:
             return tagged[0], 'tag', None
 
-    def consume(pick, raw):
+    def consume(pick, raw, problem=None):
         ref, how, fallback = pick
         try:
+            if problem:
+                raise problem
             found = read_message(state, profile, sent, mine, seen, ref, how, raw, fallback)
         except Exception as problem:  # one odd message never stops the rest, nor every run after it
             found = unreadable(state, sent, seen, ref, raw, problem)
         if found:
+            # Marked as read now and kept in the state with that mark, so a stop before it is shown (a dropped line, Ctrl+C,
+            # a failed send in the same run) never loses it: the next command that shows replies shows it (take_unshown).
             out.append(found)
+            state.setdefault('unshown', []).append(found)
 
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
@@ -352,7 +361,13 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False, f
                 for sender, subject, ident, arrived, thread, recipients, download in client.messages(first - clock.DAY):
                     pick = match_header(sender, subject, ident, arrived, thread, recipients)
                     if pick:
-                        consume(pick, download())
+                        try:
+                            raw = download()
+                        except mailapi.TooLarge as problem:  # listed once from its header lines, not fetched again on every run
+                            head = (name + ': ' + re.sub(r'[\r\n]+', ' ', str(value or '')) for name, value in (('Message-ID', ident), ('From', sender), ('Subject', subject)))
+                            consume(pick, ('\n'.join(head) + '\n\n').encode(), problem)
+                            continue
+                        consume(pick, raw)
             return out
         host = imap_host(profile)
         options = mailsettings.endpoint(profile, 'IMAP')
