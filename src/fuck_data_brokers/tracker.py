@@ -342,7 +342,11 @@ def routine(state, limit=20, send=False, read=False):
     if read:
         try:
             missing = []
-            done['notes'].append(str(len(inbound.inbox(state, missing=missing))) + ' new replies read from your mailbox.')
+            found = inbound.inbox(state, missing=missing)
+            done['notes'].append(str(len(found)) + ' new replies read from your mailbox.')
+            # Each mail is read once and then marked as read, so a scheduled run says what each one is, as "inbox" does:
+            # mail it only lists (a reply that does not name your request) waits for you, and no later run shows it again.
+            done['notes'] += [item['broker'] + ' (' + item['ref'] + '): ' + item['meaning'] for item in found]
             if missing:
                 done['notes'].append(inbound.MISSING_FOLDERS + ', '.join(missing))
         except Exception as problem:  # whatever went wrong there, the rest of the run still happens

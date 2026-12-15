@@ -558,6 +558,13 @@ class InboxTests(FdbCase):
         self.assertTrue(any(note.startswith('Your mailbox was not read') for note in done['notes']), done['notes'])
         self.assertIn('send_page', done, 'the rest of the run still happened')
 
+    def test_the_scheduled_run_says_what_each_mail_is(self):
+        request = self.sent_request('california')
+        item = {'ref': request['ref'], 'broker': 'Example Broker', 'kind': 'unconfirmed', 'answer': None, 'meaning': 'Read it yourself.'}
+        with mock.patch.object(inbound, 'inbox', mock.Mock(return_value=[item])):
+            done = tracker.routine(self.state, 1, read=True)
+        self.assertIn('Example Broker (' + request['ref'] + '): Read it yourself.', done['notes'], 'it is marked as read, so no later run shows it')
+
     def test_the_reading_server_stays_with_the_sending_servers_company(self):
         """The app password goes to the reading server, so a name that only contains "smtp" is never rewritten into
         another company's domain: mail.smtp2go.com is not mail.imap2go.com."""
