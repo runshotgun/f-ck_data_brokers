@@ -70,7 +70,8 @@ class Graph:
             if path in visited:
                 raise errors.Oops('Microsoft Graph repeated a page of mail.')
             visited.add(path)
-            page = mailapi.request(self.host, path, self.headers)
+            # A page holds all the header lines of up to 100 mails (Received, DKIM, ARC): often more than 1 MiB.
+            page = mailapi.request(self.host, path, self.headers, limit=16 * 1024 * 1024)
             if not isinstance(page.get('value'), list):
                 raise errors.Oops('Microsoft Graph returned no message list.')
             for item in page['value']:

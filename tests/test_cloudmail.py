@@ -183,6 +183,38 @@ class GraphTests(FdbCase):
         self.assertIn('internetMessageHeaders', unquote(api.call_args_list[1].args[1]))
         self.assertEqual(letter['state'], 'done')
 
+    def test_graph_reads_a_page_whose_header_lines_pass_one_mebibyte(self):
+        # All header lines of 100 mails (Received, DKIM, ARC) often pass 1 MiB. The real bounded reader runs here, with
+        # only the connection simulated, so its size limit is the one a live run meets.
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        filler = [{'name': 'ARC-Seal', 'value': 'x' * 12000}]
+        meta = [{'from': {'emailAddress': {'address': 'news@shop.example'}}, 'subject': 'Sale ' + str(n), 'id': str(n), 'internetMessageId': '<n' + str(n) + '>',
+                 'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler} for n in range(99)]
+        meta.append({'from': {'emailAddress': {'address': 'agent@contractor.example'}}, 'subject': 'Your data', 'id': 'r', 'internetMessageId': '<reply>',
+                     'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler + [{'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]})
+        page = json.dumps({'value': meta}).encode()
+        self.assertGreater(len(page), 1024 * 1024)
+        raw = b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <reply>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\nWe have deleted your record.'
+
+        class Connection:
+            def __init__(self, host, **_):
+                self.path = ''
+
+            def request(self, method, path, body, headers):
+                self.path = path
+
+            def getresponse(self):
+                data = json.dumps({'mail': 'avery@example.com'}).encode() if self.path.startswith('/v1.0/me?') else raw if self.path.endswith('/$value') else page
+                return mock.Mock(status=200, read=lambda n: data[:n])
+
+            def close(self):
+                pass
+
+        with mock.patch.object(http.client, 'HTTPSConnection', Connection):
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertEqual(letter['state'], 'done')
+
     def test_inbox_paginates_and_fetches_only_candidates_with_sender_checks(self):
         letter = self.sent_request()
         ref = letter['ref']
