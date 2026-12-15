@@ -68,6 +68,12 @@ CLOSED = ('done', 'no_record', 'refused', 'bounced')
 # Providers whose bounces come from a sister domain: Gmail's come from googlemail.com.
 SISTER_DOMAINS = ({'gmail.com', 'googlemail.com'}, {'icloud.com', 'me.com', 'mac.com'})
 DAEMONS = ('mailer-daemon', 'postmaster')
+# What a receipt for a privacy request names, as against any other "received" or "pending" a company sends (an order, a
+# payment, a support ticket): the kind of request, or what it asks for. Mail that names no reference is taken as a
+# receipt only with this; "privacy" alone is in every footer ("Privacy Policy") and is not enough.
+PRIVACY_REQUEST = (r'\b(?:privacy|data|deletion|delete|removal|erasure|opt[- ]?out|consumer|data subject(?: access)?|ccpa|cpra|gdpr|dsar|'
+                   r'personal (?:data|information)|(?:deletion|erasure|access|privacy) rights?) requests?\b'
+                   r'|\brequests? (?:to|for) (?:the )?(?:delete|deletion|remove|removal|erase|erasure|opt[- ]?out)\b')
 
 
 def under(domain, base):
@@ -103,6 +109,12 @@ def answers_letter(request, ids):
     themselves, also when the broker forwards the letter to a colleague or a contractor at another domain. Only your
     provider, the broker's mail server and the people the broker passed the letter to ever saw that ID."""
     return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
+
+
+def thread_of(message):
+    """Every In-Reply-To and References value of a parsed mail, in one line. A mail can carry a field twice; each copy
+    is kept, so the resolver sees all the letters the mail names (a lookup by name gives only the first copy)."""
+    return ' '.join(str(value) for name in ('In-Reply-To', 'References') for value in message.get_all(name) or ())
 
 
 def answered_ref(sent, *values):
@@ -177,7 +189,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
             ref, how = fallback, 'domain'
     # A reply in the thread of a letter is about that letter, whatever its subject and wherever it comes from. A reference
     # in the subject is the sender's own choice, so it is kept when the two differ.
-    answered = answered_ref(sent, message['In-Reply-To'], message['References'])
+    answered = answered_ref(sent, thread_of(message))
     if answered and how != 'subject':
         ref = answered
     threaded = bool(ref) and ref == answered
@@ -202,11 +214,12 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
     # A receipt from the broker's own domain, while this is the only open request there, is recorded even when it does not
-    # name the request: many brokers open a new ticket with no reference. Only while the letter is out and waiting
-    # (sent, acknowledged), where it changes nothing but "acknowledged"; a letter not sent yet, such as one redrafted to a
-    # new address earlier in this run, is never recorded as sent by it. It reads the text the reply rules read.
-    receipt = (how == 'domain' and not bounce and sent[ref]['state'] in ('sent', 'acknowledged')
-               and replies.classify(replies.without_our_words(text[:replies.READ_LIMIT], replies.our_letters(state, sent[ref])), state.get('learned', ())) == 'received')
+    # name the request: many brokers open a new ticket with no reference. Only a receipt that names a privacy request (a
+    # payment "pending" is not one), and only while the letter is out and waiting (sent, acknowledged), where it changes
+    # nothing but "acknowledged". It reads the text the reply rules read, less the words quoted from our own letter.
+    said = replies.without_our_words(text[:replies.READ_LIMIT], replies.our_letters(state, sent[ref])) if how == 'domain' else ''
+    receipt = (how == 'domain' and not bounce and sent[ref]['state'] in ('sent', 'acknowledged') and re.search(PRIVACY_REQUEST, said, re.I)
+               and replies.classify(said, state.get('learned', ())) == 'received')
     if how == 'domain' and ref not in full and not threaded and not receipt and not (bounce and carries_sent_id(sent[ref], full)):
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
@@ -226,7 +239,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
-        result = replies.read_reply(state, ref, text)
+        result = replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
         if receipt and ref not in full:
             result['meaning'] += ' It does not name your request; it came from ' + sender + ', their own domain, where this is your only open request.'
         return result
@@ -271,9 +284,10 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
     domain of a broker with an open request, when no other open request shares that domain, since many brokers write
     back without the reference; all of it from the day the letter went out. It asks the server once for the list and
     once for the senders and subjects, and downloads only the messages it reads. A reply is acted on only when it comes from the broker's
-    own mail domain and names the request, or is a bounce that names the address the letter goes to now and says the
-    letter failed. Mail from the broker's domain that does not name the request, such as a receipt from a company you
-    are also a customer of, is listed for you to read and changes nothing."""
+    own mail domain and names the request, answers in the thread of the letter (In-Reply-To, References), or is a bounce
+    that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
+    name the request is recorded only as a receipt that names a privacy request; any other, such as a receipt from a
+    company you are also a customer of, is listed for you to read and changes nothing."""
     profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}
@@ -342,8 +356,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None,
-                                                str(head['In-Reply-To'] or '') + ' ' + str(head['References'] or ''))
+                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head))
                         except Exception:
                             continue
                         if pick:

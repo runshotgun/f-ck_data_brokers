@@ -148,7 +148,7 @@ Run it once a week and the whole list is covered in a few months without you thi
 0 9 * * 1  python3 /path/to/fuck_data_brokers.py auto
 ```
 
-It can read the replies too. `python fuck_data_brokers.py inbox`, or `auto --inbox`, signs in to your mailbox with the same app password, only looks, and acts only on mail from the broker's own domain that names your request. No app password? Paste each reply into `reply`.
+It can read the replies too. `python fuck_data_brokers.py inbox`, or `auto --inbox`, signs in to your mailbox with the same app password, only looks, and acts only on mail from the broker's own domain that names your request. This fork also reads a reply in the thread of your letter and a receipt that names a privacy request (see `fork/README.md`). No app password? Paste each reply into `reply`.
 
 A broker that reports a successful opt-out may still hold your information. The request list shows **opted out, deletion unconfirmed** separately. That finishes an opt-out form like [OpenPeopleSearch’s](https://openpeoplesearch.com/Consumer). An email request for deletion still gets a reminder if the broker never confirms deletion.
 

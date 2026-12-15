@@ -63,7 +63,7 @@ class Graph:
     @mailapi.message_list
     def messages(self, since):
         date = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(max(0, since)))
-        path = self.inbox + '?' + urlencode({'$select': 'id,subject,from,internetMessageId,receivedDateTime',
+        path = self.inbox + '?' + urlencode({'$select': 'id,subject,from,internetMessageId,receivedDateTime,internetMessageHeaders',
                                              '$filter': 'receivedDateTime ge ' + date, '$top': 100}, quote_via=quote)
         visited = set()
         while path:
@@ -81,8 +81,8 @@ class Graph:
                     raise ValueError()
                 arrived = date.timestamp()
                 url = '/v1.0/me/messages/' + mailapi.message_id(item['id']) + '/$value'
-                # Graph lists no In-Reply-To or References, so a reply is matched by its subject or domain here.
-                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, '',
+                # Graph gives the header lines only when they are asked for by name ($select); the thread is read from them.
+                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.thread_values(item.get('internetMessageHeaders')),
                        lambda url=url: mailapi.request(self.host, url, self.headers, raw=True, limit=16 * 1024 * 1024))
             link = page.get('@odata.nextLink')
             if not link:

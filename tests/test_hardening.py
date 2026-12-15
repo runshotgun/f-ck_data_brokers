@@ -256,6 +256,20 @@ class HardeningTests(FdbCase):
         found = self.read(other, 'domain', mail('privacy@' + self.state['brokers'][other['broker']]['email'].split('@')[1], 'Received', receipt, forged))
         self.assertEqual((found['kind'], self.state['requests'][other['ref']]['state']), ('unconfirmed', 'sent'), 'a receipt that fails the provider\'s checks changes nothing')
 
+    def test_a_domain_receipt_must_name_a_privacy_request(self):
+        # Their billing or shop mail says "pending" or "received" too; without our reference it counts only when it names
+        # a privacy request ("privacy" alone is in every footer).
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        for body in ('Your payment is pending.', 'We have received your order. Ticket 4471.', 'Thank you for your purchase. Privacy Policy | Terms'):
+            found = self.read(request, 'domain', mail('billing@' + domain, 'Your account', body))
+            self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'sent'), body)
+        for body in ('We have received your request to delete your personal information.', 'Your data subject access request is pending.', 'Your CCPA request has been received.'):
+            request = self.sent_request()
+            domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+            found = self.read(request, 'domain', mail('privacy@' + domain, 'Update', body))
+            self.assertEqual((found['kind'], request['state']), ('received', 'acknowledged'), body)
+
     def test_mail_your_provider_says_is_not_from_the_broker_changes_nothing(self):
         request = self.sent_request()
         address = self.state['brokers'][request['broker']]['email']

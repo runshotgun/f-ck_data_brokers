@@ -404,8 +404,10 @@ def left_out(profile, theirs, original):
     return [a for a in given if a not in named]
 
 
-def read_reply(state, ref, text):
-    """Record a broker's reply and say what to do. Returns the answer to send, if there is one."""
+def read_reply(state, ref, text, proves_sent=True):
+    """Record a broker's reply and say what to do. Returns the answer to send, if there is one. proves_sent=False is for
+    mail read from the inbox: it reads only letters that were out when the run began, so a draft there was redrafted
+    earlier in the same run and the mail answers the old letter, not the new one, which stays on the send page."""
     profile = person.need_profile(state)
     if not str(text).strip():
         raise errors.Oops('That reply is empty. Paste what the broker wrote.')
@@ -428,7 +430,7 @@ def read_reply(state, ref, text):
         raise errors.Oops('This reply names ' + ', '.join(key + ' (' + company(key) + ')' for key in named) + ', not ' + given + ' (' + company(given) + '). '
                           'Nothing was recorded. Check that it is the right reply; if it does answer ' + given + ', take the other reference out of it and paste it again.')
     noted = ''
-    if request['state'] == 'draft':
+    if request['state'] == 'draft' and proves_sent:
         # Issue 96: the letter went from the send page and nobody told the tool, or it went once and was redrafted to a
         # new address the broker gave (sent_at is set then). A reply naming the request says it reached them, so it is
         # recorded as sent (an earlier sent_at is kept; the deadline counts from today) and read like any other reply.

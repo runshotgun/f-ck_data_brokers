@@ -116,7 +116,7 @@ class Gmail:
                 path = self.base + '/messages/' + mailapi.message_id(item['id'])
                 head = mailapi.request(self.host, path + '?' + metadata, self.headers)
                 fields = {entry['name'].lower(): entry['value'] for entry in head['payload']['headers']}
-                thread = ' '.join(filter(None, (fields.get('in-reply-to'), fields.get('references'))))  # the letters it answers
+                thread = mailapi.thread_values(head['payload']['headers'])  # the letters it answers, every copy of each field
                 yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000, thread,
                        lambda path=path: self.download(path))
             token = page.get('nextPageToken')
