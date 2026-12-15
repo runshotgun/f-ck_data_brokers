@@ -217,6 +217,17 @@ class HardeningTests(FdbCase):
         self.assertTrue(self.mcp('fdb_setup', name='Avery Exampleton', email='avery@example.com', place='california', alias_domain='collector.example.net')[0])
         self.assertNotIn('alias_domain', self.state['profile'])
 
+    def test_mail_from_the_brokers_domain_that_does_not_name_the_request_changes_nothing(self):
+        # No word list tells a privacy receipt from every other notice they send, so such mail is listed for the person,
+        # as upstream does; the fork matches replies by the letter's thread instead.
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        for body in ('We have received your privacy request. Your ticket number is QSS8RCWHJX.',
+                     'Your payment is pending. Ticket PAY-4471. For a privacy request, email our privacy team.'):
+            found = self.read(request, 'domain', mail('privacy@' + domain, 'Your account', body))
+            self.assertEqual((found['kind'], request['state']), ('unconfirmed', 'sent'), body)
+            self.assertNotIn('their_ref', request)
+
     def test_mail_your_provider_says_is_not_from_the_broker_changes_nothing(self):
         request = self.sent_request()
         address = self.state['brokers'][request['broker']]['email']

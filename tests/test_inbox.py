@@ -1,6 +1,8 @@
 """Reading replies from the person's own mailbox, through a stand-in IMAP server."""
 
 import contextlib
+import email
+import email.policy
 import imaplib
 import io
 import json
@@ -8,7 +10,7 @@ import os
 import re
 from unittest import mock
 
-from fuck_data_brokers import clock, commands, errors, inbound, person, tracker
+from fuck_data_brokers import clock, commands, errors, inbound, person, records, tracker
 
 from .support import FdbCase
 
@@ -163,6 +165,107 @@ class InboxTests(FdbCase):
             self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
         self.assertEqual(request['state'], 'sent')
 
+    def test_a_reply_in_the_thread_of_a_letter_counts_from_any_domain(self):
+        # A broker can pass the letter to a colleague or a contractor at another domain. Their mail program answers in the
+        # letter's thread (In-Reply-To, References), which only the people the letter reached can do.
+        request = self.sent_request('california')
+        request['sent_ids'] = ['<letter-one@example.com>']
+        thread = {'In-Reply-To': '<letter-one@example.com>', 'References': '<older@example.org> <letter-one@example.com>'}
+        box = {b'1': self.raw_mail('Agent <agent@contractor.example>', 'Your data', 'We found no records matching your details.', '<t1@contractor.example>', headers=thread),
+               b'2': self.raw_mail('Agent <agent@contractor.example>', 'Your data', 'We have deleted it.', '<t2@contractor.example>', headers={'In-Reply-To': '<another-letter@example.com>'})}
+        Mailbox, calls = self.imap_server({request['ref']: box})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        found = inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(request['ref'], 'no_record')], 'a subject without the reference is still found by its thread')
+        self.assertEqual(request['state'], 'no_record')
+        self.assertEqual(sum(1 for call in calls if call == ('fetch', '(BODY.PEEK[])')), 1, 'mail that answers another letter is not downloaded')
+
+    def test_a_threaded_reply_with_our_reference_from_another_domain_is_acted_on(self):
+        request = self.sent_request('california')
+        request['sent_ids'] = ['<letter-one@example.com>']
+        thread = {'In-Reply-To': '<letter-one@example.com>'}
+        box = {b'1': self.raw_mail('agent@contractor.example', 'Re: ' + request['subject'], 'Your information has been deleted.', '<t1@contractor.example>', headers=thread)}
+        Mailbox, _ = self.imap_server({request['ref']: box})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        self.assertEqual([item['kind'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], ['done'])
+        self.assertEqual(request['state'], 'done')
+
+    def test_a_threaded_reply_that_fails_the_providers_checks_changes_nothing(self):
+        request = self.sent_request('california')
+        request['sent_ids'] = ['<letter-one@example.com>']
+        forged = {'Authentication-Results': 'mx.example.com; dmarc=fail header.from=contractor.example', 'In-Reply-To': '<letter-one@example.com>'}
+        box = {b'1': self.raw_mail('agent@contractor.example', 'Your data', 'Your information has been deleted.', '<t1@contractor.example>', headers=forged)}
+        Mailbox, _ = self.imap_server({request['ref']: box})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        self.assertEqual([item['kind'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], ['unconfirmed'])
+        self.assertEqual(request['state'], 'sent')
+
+    def test_a_thread_that_names_the_letters_of_two_requests_counts_for_neither(self):
+        # A contractor that handles two of your requests can answer one in a thread that also holds the other. Which one
+        # it means is not known, so neither is closed, whatever order the requests are stored in.
+        first, second = self.sent_request('california'), self.sent_request('california')
+        first['sent_ids'], second['sent_ids'] = ['<letter-a@example.com>'], ['<letter-b@example.com>']
+        thread = {'In-Reply-To': '<letter-b@example.com>', 'References': '<letter-a@example.com> <letter-b@example.com>'}
+        for order in (list(self.state['requests']), list(reversed(self.state['requests']))):
+            with self.subTest(order=order):
+                self.state['requests'] = {ref: self.state['requests'][ref] for ref in order}
+                self.state.pop('read', None)
+                sent = {ref: self.state['requests'][ref] for ref in order}
+                self.assertEqual(inbound.answered_ref(sent, thread['In-Reply-To'], thread['References']), '')
+                self.assertEqual(inbound.answered_ref(sent, '<letter-b@example.com>'), second['ref'])
+                box = {b'1': self.raw_mail('agent@contractor.example', 'Your data', 'We have deleted it.', '<t1@contractor.example>', headers=thread)}
+                Mailbox, _ = self.imap_server({first['ref']: box})
+                os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+                self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
+                self.assertEqual((first['state'], second['state']), ('sent', 'sent'))
+
+    def test_a_header_line_given_twice_is_read_whole(self):
+        # A mail can carry References twice. Each copy is read, in the header pass and in the downloaded mail, so a thread
+        # that names the letters of two requests still counts for neither (a lookup by name would give the first copy only).
+        first, second = self.sent_request('california'), self.sent_request('california')
+        first['sent_ids'], second['sent_ids'] = ['<letter-a@example.com>'], ['<letter-b@example.com>']
+        raw = (b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <t1@contractor.example>\r\n'
+               b'References: <letter-a@example.com>\r\nReferences: <letter-b@example.com>\r\n\r\nWe have deleted it.\r\n')
+        Mailbox, calls = self.imap_server({first['ref']: {b'1': raw}})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
+        self.assertEqual((first['state'], second['state']), ('sent', 'sent'))
+        self.assertNotIn(('fetch', '(BODY.PEEK[])'), calls)
+        sent = {first['ref']: first, second['ref']: second}
+        self.assertEqual(inbound.answered_ref(sent, inbound.thread_of(email.message_from_bytes(raw, policy=email.policy.default))), '')
+
+    def test_mail_from_before_a_redraft_in_the_same_run_leaves_the_new_letter_queued(self):
+        # They give a new address, so the letter is redrafted to it. A later mail in the same run answers the old letter
+        # (by its thread or by the reference in its subject); it must not record the new letter as sent.
+        for subject in ('Ticket update', None):
+            with self.subTest(subject=subject):
+                request = self.sent_request('california')
+                request['sent_ids'] = ['<letter-one@example.com>']
+                domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+                thread = {'In-Reply-To': '<letter-one@example.com>'}
+                box = {b'1': self.raw_mail('privacy@' + domain, 'Re: ' + request['subject'], 'This mailbox is not monitored. Please write to privacy-team@' + domain + ' instead.', '<m1-' + request['ref'] + '@' + domain + '>', headers=thread),
+                       b'2': self.raw_mail('support@' + domain, subject or 'Re: ' + request['subject'], 'We have received your privacy request. Ticket 77AB12.', '<m2-' + request['ref'] + '@' + domain + '>', headers=thread)}
+                Mailbox, _ = self.imap_server({request['ref']: box})
+                os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+                self.assertEqual([item['kind'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], ['moved', 'received'])
+                self.assertEqual(request['state'], 'draft')
+                self.assertIn(request['ref'], [item['ref'] for item in records.unsent(self.state)])
+
+    def test_the_reference_in_the_subject_wins_over_the_thread(self):
+        first, second = self.sent_request('california'), self.sent_request('california')
+        second['sent_ids'] = ['<letter-b@example.com>']
+        sender = 'privacy@' + self.state['brokers'][first['broker']]['email'].split('@')[1]
+        box = {b'1': self.raw_mail(sender, 'Re: ' + first['subject'], 'We have deleted it.', '<t1@broker.example>', headers={'In-Reply-To': '<letter-b@example.com>'})}
+        Mailbox, _ = self.imap_server({first['ref']: box})
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.com'
+        self.assertEqual([item['ref'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], [first['ref']])
+        self.assertEqual((first['state'], second['state']), ('done', 'sent'))
+
+    def test_a_thread_id_is_matched_only_whole(self):
+        self.assertEqual(inbound.thread_ids('<A@Example.com> junk <b@example.com>', None), {'a@example.com', 'b@example.com'})
+        self.assertFalse(inbound.answers_letter({'sent_ids': ['<one@example.com>']}, inbound.thread_ids('<xone@example.com>')))
+        self.assertFalse(inbound.answers_letter({'sent_ids': []}, set()))
+
     def test_a_folder_name_goes_out_as_imap_takes_it(self):
         for name, wire in (('INBOX', 'INBOX'), ('Données', 'Donn&AOk-es'), ('A&B', 'A&-B'), ('Broker Replies', '"Broker Replies"'),
                            ('~peter/mail/日本語/台北', '~peter/mail/&ZeVnLIqe-/&U,BTFw-')):  # the last is RFC 3501's own example
@@ -205,7 +308,7 @@ class InboxTests(FdbCase):
         self.assertIn('somewhere-else.example', found[1]['meaning'])
         # It only looks: the folder is opened read-only, messages are peeked at, and only its own references are searched for.
         self.assertIn(('select', 'INBOX', True), calls)
-        self.assertEqual({call[1] for call in calls if call[0] == 'fetch'}, {'(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)])', '(BODY.PEEK[])'})
+        self.assertEqual({call[1] for call in calls if call[0] == 'fetch'}, {'(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)])', '(BODY.PEEK[])'})
         since = inbound.imap_day(request['sent_at'])
         self.assertEqual([call[1:] for call in calls if call[0] == 'search'], [('SINCE', since)], 'one search a look, for mail since the first letter; the matching is done here')
         self.assertNotIn(b'my own letter', b''.join(str(call).encode() for call in calls))

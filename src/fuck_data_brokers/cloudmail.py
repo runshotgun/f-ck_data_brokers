@@ -2,7 +2,6 @@
 
 import base64
 import datetime
-import email.policy
 import os
 import re
 import time
@@ -57,21 +56,23 @@ class Graph:
         self.address = me.get('mail') or me.get('userPrincipalName')
 
     def send(self, message):
-        data = base64.b64encode(message.as_bytes(policy=email.policy.SMTP))
+        data = base64.b64encode(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         mailapi.request(self.host, '/v1.0/me/sendMail', {**self.headers, 'Content-Type': 'text/plain'},
                         data, expect=(202,), raw=True)
 
     @mailapi.message_list
     def messages(self, since):
         date = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(max(0, since)))
-        path = self.inbox + '?' + urlencode({'$select': 'id,subject,from,internetMessageId,receivedDateTime',
-                                             '$filter': 'receivedDateTime ge ' + date, '$top': 100}, quote_via=quote)
+        path = self.inbox + '?' + urlencode({'$select': 'id,subject,from,internetMessageId,receivedDateTime,internetMessageHeaders',
+                                             '$filter': 'receivedDateTime ge ' + date, '$top': 25}, quote_via=quote)
         visited = set()
         while path:
             if path in visited:
                 raise errors.Oops('Microsoft Graph repeated a page of mail.')
             visited.add(path)
-            page = mailapi.request(self.host, path, self.headers)
+            # A page holds all the header lines of up to 25 mails (Received, DKIM, ARC), which can pass 1 MiB. Exchange Online
+            # allows 256 KB of headers a mail, so 25 stay below the 16 MiB limit with the JSON around them.
+            page = mailapi.request(self.host, path, self.headers, limit=16 * 1024 * 1024)
             if not isinstance(page.get('value'), list):
                 raise errors.Oops('Microsoft Graph returned no message list.')
             for item in page['value']:
@@ -82,7 +83,8 @@ class Graph:
                     raise ValueError()
                 arrived = date.timestamp()
                 url = '/v1.0/me/messages/' + mailapi.message_id(item['id']) + '/$value'
-                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived,
+                # Graph gives the header lines only when they are asked for by name ($select); the thread is read from them.
+                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, mailapi.thread_values(item.get('internetMessageHeaders')),
                        lambda url=url: mailapi.request(self.host, url, self.headers, raw=True, limit=16 * 1024 * 1024))
             link = page.get('@odata.nextLink')
             if not link:

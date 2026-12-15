@@ -1,7 +1,6 @@
 """Gmail API with a desktop OAuth client and a short-lived loopback callback."""
 
 import base64
-import email.policy
 import hashlib
 import http.server
 import json
@@ -90,7 +89,7 @@ class Gmail:
         self.address = mailapi.request(self.host, self.base + '/profile', self.headers).get('emailAddress')
 
     def send(self, message):
-        raw = encoded(message.as_bytes(policy=email.policy.SMTP))
+        raw = encoded(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         result = mailapi.request(self.host, self.base + '/messages/send', {**self.headers, 'Content-Type': 'application/json'},
                                  json.dumps({'raw': raw}).encode())
         if not result.get('id'):
@@ -109,7 +108,7 @@ class Gmail:
     @mailapi.message_list
     def messages(self, since):
         query = {'labelIds': 'INBOX', 'q': 'after:' + str(max(0, int(since))), 'maxResults': 100}
-        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID']}, doseq=True)
+        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID', 'In-Reply-To', 'References']}, doseq=True)
         visited = set()
         while True:
             page = mailapi.request(self.host, self.base + '/messages?' + urlencode(query), self.headers)
@@ -117,7 +116,8 @@ class Gmail:
                 path = self.base + '/messages/' + mailapi.message_id(item['id'])
                 head = mailapi.request(self.host, path + '?' + metadata, self.headers)
                 fields = {entry['name'].lower(): entry['value'] for entry in head['payload']['headers']}
-                yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000,
+                thread = mailapi.thread_values(head['payload']['headers'])  # the letters it answers, every copy of each field
+                yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000, thread,
                        lambda path=path: self.download(path))
             token = page.get('nextPageToken')
             if not token:

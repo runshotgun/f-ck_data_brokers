@@ -10,7 +10,7 @@ from . import VERSION, cloudmail, errors, formcheck, inbound, laws, mailsettings
 TOOLS = [
     ('fdb_status', 'Where things stand: who the person is, how many brokers are known, how many letters are out and what came back.', {}, []),
     ('fdb_setup', 'Save who the person is. Ask for their name, email and legal jurisdiction. Offer the optional fields; never guess any value. place is one of: ' + ', '.join(laws.PLACES) + '.',
-     {'name': 'Full legal name', 'email': 'Their own email address; brokers reply here, and letters are sent from it', 'email2': 'Optional other emails brokers may also hold, separated by commas; leave out if none', 'reply_only': '"yes" only if email is a new address made just for privacy requests, which no broker can hold; email2 is then the address brokers know, and letters give only that one to find the person by. Ask the person; never guess', 'city': 'Optional city, town, village or other locality', 'alias_domain': 'Leave out. A catch-all domain of the person\'s own is set only by the person, with "setup"; it is kept as they set it', 'region': 'Optional county, state, province or other local equivalent, if applicable', 'country': 'Optional country or territory', 'place': 'Legal jurisdiction used for the request'},
+     {'name': 'Full legal name', 'other_names': 'Optional other names brokers may hold the person under (a name without accents, a former name), separated by commas; leave out if none', 'email': 'Their own email address; brokers reply here, and letters are sent from it', 'email2': 'Optional other emails brokers may also hold, separated by commas; leave out if none', 'reply_only': '"yes" only if email is a new address made just for privacy requests, which no broker can hold; email2 is then the address brokers know, and letters give only that one to find the person by. Ask the person; never guess', 'city': 'Optional city, town, village or other locality', 'alias_domain': 'Leave out. A catch-all domain of the person\'s own is set only by the person, with "setup"; it is kept as they set it', 'region': 'Optional county, state, province or other local equivalent, if applicable', 'country': 'Optional country or territory', 'place': 'Legal jurisdiction used for the request'},
      ['name', 'email', 'place']),
     ('fdb_import_brokers', 'Get the broker list: the California, Oregon and Texas data broker registries, companies reported and checked against their own pages, and big platforms.', {}, []),
     ('fdb_add_broker', 'Add one broker by hand. Use only a privacy email address published on the broker\'s own site.', {'name': 'Broker name', 'email': 'Privacy email address', 'website': 'Website'}, ['name', 'email']),
@@ -107,7 +107,7 @@ def run_tool(name, args):
         if str(args.get('alias_domain') or '').strip().lower().lstrip('@') not in ('', own):
             raise errors.Oops('Only the person can choose the domain their letters are sent from. Ask them to run "setup" themselves and enter it there.')
         out = dict(person.set_profile(state, args.get('name', ''), args.get('email', ''), args.get('city', ''), args.get('region', ''), args.get('country', ''), args.get('place', ''), args.get('email2', ''),
-                                    str(args.get('reply_only', '')).strip().lower() in ('yes', 'true', '1'), own))
+                                    str(args.get('reply_only', '')).strip().lower() in ('yes', 'true', '1'), own, args.get('other_names', '')))
         out['rewritten'] = tracker.redraft(state)  # letters not sent yet, written again with these details
         if out['place'] == 'california':
             out['tell_the_person'] = person.DROP_TIP
@@ -124,7 +124,7 @@ def run_tool(name, args):
         tracker.prepare_forms(state, how_many(args, 10), args.get('match', ''))
         profile = person.need_profile(state)
         out = {'forms': [{'ref': r['ref'], 'broker': state['brokers'][r['broker']]['name'], 'form_page': formcheck.request_form(state, r), **({'what_it_asks': r['form_check']['meaning']} if r.get('form_check') else {}),
-                          'enter': {'name': profile['name'], **{'email' + str(n + 1) * bool(n): address for n, address in enumerate(person.lookup_emails(profile))},
+                          'enter': {'name': profile['name'], **({'other_names': person.other_names(profile)} if person.other_names(profile) else {}), **{'email' + str(n + 1) * bool(n): address for n, address in enumerate(person.lookup_emails(profile))},
                                     **{key: profile[key] for key in ('city', 'region', 'country') if key in profile}, 'request_text': r['body']}}
                          for r in state['requests'].values() if records.form_waiting(r)],
                'page_for_the_person': pages.write_forms_page(state)}

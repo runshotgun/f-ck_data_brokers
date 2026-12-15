@@ -13,7 +13,7 @@ import os
 import queue
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from fuck_data_brokers import cli, cloudmail, errors, gmail, inbound, mailapi, mailsettings, mcp_server, prompts, records, storage, tracker, vault
 
@@ -144,6 +144,79 @@ class GraphTests(FdbCase):
         self.assertEqual(message['To'], self.state['brokers'][letters[0]['broker']]['email'])
         self.assertEqual(storage.load()['requests'][letters[0]['ref']]['sent_ids'], [message['Message-ID']])
         self.assertEqual([item['ref'] for item in records.unsent(self.state)], [letters[1]['ref']])
+
+    def test_gmail_finds_a_reply_in_the_thread_of_a_letter_by_its_headers(self):
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
+        raw = (b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <reply>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\n'
+               b'We have deleted your record.')
+        head = {'internalDate': '1780000000000', 'payload': {'headers': [
+            {'name': 'From', 'value': 'agent@contractor.example'}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
+            {'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]}}
+        results = [{'emailAddress': 'avery@example.com'}, {'messages': [{'id': 'one'}]}, head, {'raw': gmail.encoded(raw)}]
+        with mock.patch.dict(os.environ, {'FDB_GMAIL_ACCESS_TOKEN': 'fake'}), mock.patch.object(mailapi, 'request', side_effect=results) as api:
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertIn('metadataHeaders=In-Reply-To', api.call_args_list[2].args[1])
+        self.assertEqual(letter['state'], 'done')
+
+    def test_gmail_reads_every_copy_of_a_thread_header(self):
+        first, second = self.sent_request(), self.sent_request()
+        first['sent_ids'], second['sent_ids'] = ['<letter-a@example.com>'], ['<letter-b@example.com>']
+        mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
+        head = {'internalDate': '1780000000000', 'payload': {'headers': [
+            {'name': 'From', 'value': 'agent@contractor.example'}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
+            {'name': 'References', 'value': '<letter-a@example.com>'}, {'name': 'References', 'value': '<letter-b@example.com>'}]}}
+        with mock.patch.dict(os.environ, {'FDB_GMAIL_ACCESS_TOKEN': 'fake'}), \
+                mock.patch.object(mailapi, 'request', side_effect=[{'emailAddress': 'avery@example.com'}, {'messages': [{'id': 'one'}]}, head]):
+            self.assertEqual(inbound.inbox(self.state), [], 'a thread that names two requests is downloaded for neither')
+        self.assertEqual((first['state'], second['state']), ('sent', 'sent'))
+
+    def test_graph_finds_a_reply_in_the_thread_of_a_letter_by_its_headers(self):
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        meta = {'from': {'emailAddress': {'address': 'agent@contractor.example'}}, 'subject': 'Your data', 'id': '1', 'internetMessageId': '<reply>',
+                'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': [{'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]}
+        raw = b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <reply>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\nWe have deleted your record.'
+        with mock.patch.object(mailapi, 'request', side_effect=[{'mail': 'avery@example.com'}, {'value': [meta]}, raw]) as api:
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertIn('internetMessageHeaders', unquote(api.call_args_list[1].args[1]))
+        self.assertEqual(letter['state'], 'done')
+
+    def test_graph_reads_a_page_whose_header_lines_pass_one_mebibyte(self):
+        # All header lines of 25 mails (Received, DKIM, ARC) often pass 1 MiB. The real bounded reader runs here, with
+        # only the connection simulated, so its size limit is the one a live run meets.
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        filler = [{'name': 'ARC-Seal', 'value': 'x' * 45000}]
+        meta = [{'from': {'emailAddress': {'address': 'news@shop.example'}}, 'subject': 'Sale ' + str(n), 'id': str(n), 'internetMessageId': '<n' + str(n) + '>',
+                 'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler} for n in range(24)]
+        meta.append({'from': {'emailAddress': {'address': 'agent@contractor.example'}}, 'subject': 'Your data', 'id': 'r', 'internetMessageId': '<reply>',
+                     'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler + [{'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]})
+        page = json.dumps({'value': meta}).encode()
+        self.assertGreater(len(page), 1024 * 1024)
+        raw = b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <reply>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\nWe have deleted your record.'
+
+        class Connection:
+            def __init__(self, host, **_):
+                self.path = ''
+
+            def request(self, method, path, body, headers):
+                self.path = path
+                asked.append(path)
+
+            def getresponse(self):
+                data = json.dumps({'mail': 'avery@example.com'}).encode() if self.path.startswith('/v1.0/me?') else raw if self.path.endswith('/$value') else page
+                return mock.Mock(status=200, read=lambda n: data[:n])
+
+            def close(self):
+                pass
+
+        asked = []
+        with mock.patch.object(http.client, 'HTTPSConnection', Connection):
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertEqual(letter['state'], 'done')
+        self.assertEqual(parse_qs(urlsplit(asked[1]).query)['$top'], ['25'], 'a page asks for 25 mails')
 
     def test_inbox_paginates_and_fetches_only_candidates_with_sender_checks(self):
         letter = self.sent_request()
