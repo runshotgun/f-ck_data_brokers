@@ -1,6 +1,7 @@
 """FDB_IMAP_ARCHIVE: each mail the inbox step lists leaves the Gmail inbox (its Inbox label), through a stand-in server."""
 
 import imaplib
+import json
 import os
 import re
 from unittest import mock
@@ -15,7 +16,7 @@ class ArchiveTests(FdbCase):
     raw_mail = test_inbox.InboxTests.raw_mail
 
     def gmail(self, messages, capabilities=('IMAP4REV1', 'X-GM-EXT-1'), store='OK', folders=None):
-        """A stand-in Gmail mailbox: `messages` maps a sequence number to raw mail; its UID is 100 more. `folders` maps
+        """A stand-in Gmail mailbox: `messages` maps a sequence number to raw mail; its UID is 100 more, its Gmail ID 9000 more. `folders` maps
         a folder name to such a map instead; `store` is the answer to each STORE, or one answer for all of them."""
         calls, open_folder, answers = [], [], list(store) if isinstance(store, (list, tuple)) else None
         folders = folders or {'INBOX': messages}
@@ -48,7 +49,7 @@ class ArchiveTests(FdbCase):
                     items = []
                     for n in number.split(b','):
                         head = re.split(rb'\r?\n\r?\n', mail()[n], maxsplit=1)[0] + b'\r\n\r\n'
-                        uid = b'UID ' + str(100 + int(n)).encode() + b' ' if what.startswith('(UID') else b''
+                        uid = b'UID ' + str(100 + int(n)).encode() + b' X-GM-MSGID ' + str(9000 + int(n)).encode() + b' ' if what.startswith('(UID') else b''
                         items += [(n + b' (' + uid + b'INTERNALDATE ' + imaplib.Time2Internaldate(clock.now()).encode() + b' BODY[HEADER.FIELDS (FROM)] {1}', head), b')']
                     return 'OK', items
                 return 'OK', [(b'x', mail()[number]), b')']
@@ -200,3 +201,52 @@ class ArchiveTests(FdbCase):
             inbound.inbox(self.state, 'app-password-for-test', Mailbox)
         self.assertFalse([c for c in calls if c[0] == 'uid'])
         self.assertEqual(self.state['requests'][other['ref']]['state'], 'sent', 'nothing recorded')
+
+    def test_an_earlier_reply_that_reading_cannot_finish_stays(self):
+        # R3.1: a link nobody can parse makes reading stop with an error after the mail is marked as read, so it is not
+        # listed. The earlier-mail pass runs the same code and leaves it in the inbox.
+        request = self.sent_request('california')
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        messages = {b'1': self.raw_mail('Privacy <privacy@' + domain + '>', 'Re: ' + request['subject'],
+                                        'Please complete our privacy request form at https://[broken', '<broken-link@example.com>')}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            os.environ.pop('FDB_IMAP_ARCHIVE', None)
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'not listed')
+            os.environ['FDB_IMAP_ARCHIVE'] = 'yes'
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertFalse([c for c in calls if c[0] == 'uid'])
+
+    def test_the_look_at_earlier_mail_records_nothing_and_writes_no_draft(self):
+        # The look runs the real reading on a copy: an earlier demand for an ID is archived, and no second answer is queued.
+        request = self.sent_request('california')
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        messages = {b'1': self.raw_mail('privacy@' + domain, 'Re: ' + request['subject'], "Please respond to this email with a copy of your driver's license or passport.", '<wants-id@example.com>')}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            os.environ.pop('FDB_IMAP_ARCHIVE', None)
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+            self.assertEqual([item['label'] for item in self.state['mail']], ['answer-wants_id'])
+            for name in os.listdir(storage.home() / 'outbox'):  # as if you sent the drafts from your mail app
+                os.remove(storage.home() / 'outbox' / name)
+            before = json.dumps(self.state['requests'][request['ref']], sort_keys=True)
+            os.environ['FDB_IMAP_ARCHIVE'] = 'yes'
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'looked at, not listed again')
+        self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'])
+        self.assertEqual(json.dumps(self.state['requests'][request['ref']], sort_keys=True), before)
+        self.assertEqual([item['label'] for item in self.state['mail']], ['answer-wants_id'])
+        self.assertEqual(os.listdir(storage.home() / 'outbox'), [], 'no draft written again')
+
+    def test_mail_that_copies_a_listed_message_id_stays(self):
+        # R3.2: the list holds Gmail's own ID, so other mail with the same Message-ID header is not archived with it,
+        # and a listed mail with no Message-ID leaves the inbox too.
+        request, messages = self.mailbox()
+        messages = {b'1': messages[b'1'], b'2': self.raw_mail('Friend <friend@example.org>', 'Lunch?', 'See you at noon.', '<acted@example.com>'),
+                    b'3': self.raw_mail('Billing <billing@' + self.state['brokers'][request['broker']]['email'].split('@')[1] + '>', 'Your receipt', 'Thanks.')}
+        self.state['read'] = []
+        Mailbox, calls = self.gmail(messages)
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes'}):
+            self.assertEqual(len(inbound.inbox(self.state, 'app-password-for-test', Mailbox)), 2)
+        self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '103'])

@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 import time
+from copy import deepcopy
 
 from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies, storage
 
@@ -194,9 +195,8 @@ def yours(profile, mine, sender):
     return sender in mine or person.mailbox_key(sender) in {person.mailbox_key(address) for address in mine} or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
-def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None, look=False):
-    """What one downloaded message means for your requests: an item to list, or None for mail that is not about them.
-    look=True only says whether it would be listed: no reply is recorded, so mail read before can be looked at again."""
+def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
+    """What one downloaded message means for your requests: an item to list, or None for mail that is not about them."""
     message = email.message_from_bytes(raw, policy=email.policy.default)
     sender, part = addresses.sender(message['From']), message.get_body(('plain', 'html'))
     body = part.get_content() if part else ''
@@ -257,7 +257,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None,
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
-        return replies.read_reply(state, ref, text, proves_sent=False, look=look)  # mail from before a redraft in this run is about the old letter
+        return replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
 
 
@@ -363,12 +363,16 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             state.setdefault('unshown', []).append(found)
         return found
 
-    def listable(pick, raw):  # whether mail read before would be listed if read now (consume, recording nothing)
-        fresh = set()  # its own: a mail that fails once it is marked as read is not listed, as in consume
-        try:
-            return bool(read_message(state, profile, sent, mine, fresh, *pick[:2], raw, pick[2], look=True))
-        except Exception as problem:
-            return bool(unreadable(state, sent, fresh, pick[0], raw, problem))
+    def listable(pick, raw):
+        # Whether mail read before would be listed if read now: consume itself, run on a copy of the state, with drafts
+        # written to a folder that is deleted after. The same code decides, so a look never disagrees with a read; the copy
+        # and its own seen set are thrown away, so nothing is recorded twice.
+        copy, fresh = deepcopy(state), set()
+        with storage.outbox_aside():
+            try:
+                return bool(read_message(copy, profile, sent, mine, fresh, *pick[:2], raw, pick[2]))
+            except Exception as problem:
+                return bool(unreadable(copy, sent, fresh, pick[0], raw, problem))
 
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
@@ -391,10 +395,10 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         options = mailsettings.endpoint(profile, 'IMAP')
         password = password or mailsettings.password(profile, 'IMAP', options)
         archive = archiving()
-        # One owner for archiving: the Message-IDs in state['archive'] wait to leave the inbox. Mail is put there when it is
-        # listed, or, once (D14), when it was read before and would be listed now. They leave by UID, after the reads are
-        # saved, so a stop at any point keeps every reply, and a refused change is tried again on the next run.
-        held, where = set(state.get('archive', [])), []  # where: (folder, UID, Message-ID) of each mail looked at
+        # One owner for archiving: the Gmail message IDs (X-GM-MSGID, one per mail, unlike a Message-ID header anyone can
+        # copy) in state['archive'] wait to leave the inbox. Mail is put there when it is listed, or, once (D14), when it was
+        # read before and would be listed now. They leave by UID, after the reads are saved, so a stop keeps every reply.
+        held, where = set(state.get('archive', [])), []  # where: (folder, UID, Gmail ID) of each mail looked at
         earlier = archive and not state.get('archived_earlier')
         with reach(connect, host, options) as box:
             box.login(options['user'], password)
@@ -413,29 +417,29 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
                 wanted = []
                 for start in range(0, len(numbers), 500):
-                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(' + 'UID ' * archive + 'INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
+                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(' + 'UID X-GM-MSGID ' * archive + 'INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            ident = (head['Message-ID'] or '').strip()
-                            again = earlier and ident in seen and ident not in held  # read before: looked at again once, to archive it
+                            ident, gmail = (head['Message-ID'] or '').strip(), (re.findall(rb'X-GM-MSGID (\d+)', item[0]) or [b''])[0].decode()
+                            again = earlier and ident in seen and gmail not in held  # read before: looked at again once, to archive it
                             pick = match_header(head['From'], head['Subject'], ident, time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '), again)
                         except Exception:
                             continue
-                        if archive and ident:
-                            where.append((folder, (re.findall(rb'\bUID (\d+)', item[0]) or [b''])[0].decode(), ident))
+                        if archive and gmail:
+                            where.append((folder, (re.findall(rb'\bUID (\d+)', item[0]) or [b''])[0].decode(), gmail))
                         if pick:
-                            wanted.append((pick, item[0].split()[0], ident, again))
-                for pick, number, ident, again in wanted:
+                            wanted.append((pick, item[0].split()[0], gmail, again))
+                for pick, number, gmail, again in wanted:
                     raw = next((item[1] for item in box.fetch(number, '(BODY.PEEK[])')[1] if isinstance(item, tuple)), None)
-                    if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and ident:
-                        held.add(ident)
+                    if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and gmail:
+                        held.add(gmail)
             if archive:
                 state.update(archive=sorted(held), archived_earlier=True, read=sorted(seen))
                 storage.save(state)  # the reads are kept before the mailbox changes
                 for folder in dict.fromkeys(name for name, _, _ in where):
-                    done = {uid: ident for name, uid, ident in where if name == folder and uid and ident in held}
+                    done = {uid: gmail for name, uid, gmail in where if name == folder and uid and gmail in held}
                     if not done:
                         continue
                     # By UID, in one command: Gmail drops the Inbox label (in every folder at once) and the mail stays in All Mail.

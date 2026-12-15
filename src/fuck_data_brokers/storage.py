@@ -1,6 +1,7 @@
 """Where the tool keeps your things: one state file and an outbox folder in your home, and the lists shipped with it."""
 
 import contextlib
+import contextvars
 import errno
 import json
 import os
@@ -175,7 +176,22 @@ def one_at_a_time(wait=None):
             handle.close()  # closing the file lets go of the lock
 
 
+ASIDE = contextvars.ContextVar('outbox_aside', default=None)
+
+
+@contextlib.contextmanager
+def outbox_aside():
+    """While it is open, drafts and pages go to a folder of their own that is deleted after, not to your outbox: for a
+    dry run of the real code (inbound's look at mail read before), which must leave no draft behind."""
+    with tempfile.TemporaryDirectory(prefix='fdb-aside-') as folder:
+        token = ASIDE.set(Path(folder))
+        try:
+            yield
+        finally:
+            ASIDE.reset(token)
+
+
 def outbox(name):
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}\.(?:eml|html)', name):
         raise errors.Oops('A draft or page must have a single filename inside the outbox.')
-    return private_folder(home() / 'outbox') / name
+    return (ASIDE.get() or private_folder(home() / 'outbox')) / name
