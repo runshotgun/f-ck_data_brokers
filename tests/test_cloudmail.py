@@ -184,13 +184,13 @@ class GraphTests(FdbCase):
         self.assertEqual(letter['state'], 'done')
 
     def test_graph_reads_a_page_whose_header_lines_pass_one_mebibyte(self):
-        # All header lines of 100 mails (Received, DKIM, ARC) often pass 1 MiB. The real bounded reader runs here, with
+        # All header lines of 25 mails (Received, DKIM, ARC) often pass 1 MiB. The real bounded reader runs here, with
         # only the connection simulated, so its size limit is the one a live run meets.
         letter = self.sent_request()
         letter['sent_ids'] = ['<letter-one@example.com>']
-        filler = [{'name': 'ARC-Seal', 'value': 'x' * 12000}]
+        filler = [{'name': 'ARC-Seal', 'value': 'x' * 45000}]
         meta = [{'from': {'emailAddress': {'address': 'news@shop.example'}}, 'subject': 'Sale ' + str(n), 'id': str(n), 'internetMessageId': '<n' + str(n) + '>',
-                 'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler} for n in range(99)]
+                 'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler} for n in range(24)]
         meta.append({'from': {'emailAddress': {'address': 'agent@contractor.example'}}, 'subject': 'Your data', 'id': 'r', 'internetMessageId': '<reply>',
                      'receivedDateTime': '2026-12-14T03:21:00Z', 'internetMessageHeaders': filler + [{'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]})
         page = json.dumps({'value': meta}).encode()
@@ -203,6 +203,7 @@ class GraphTests(FdbCase):
 
             def request(self, method, path, body, headers):
                 self.path = path
+                asked.append(path)
 
             def getresponse(self):
                 data = json.dumps({'mail': 'avery@example.com'}).encode() if self.path.startswith('/v1.0/me?') else raw if self.path.endswith('/$value') else page
@@ -211,9 +212,11 @@ class GraphTests(FdbCase):
             def close(self):
                 pass
 
+        asked = []
         with mock.patch.object(http.client, 'HTTPSConnection', Connection):
             self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
         self.assertEqual(letter['state'], 'done')
+        self.assertEqual(parse_qs(urlsplit(asked[1]).query)['$top'], ['25'], 'a page asks for 25 mails')
 
     def test_inbox_paginates_and_fetches_only_candidates_with_sender_checks(self):
         letter = self.sent_request()
