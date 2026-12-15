@@ -217,6 +217,24 @@ class HardeningTests(FdbCase):
         self.assertTrue(self.mcp('fdb_setup', name='Avery Exampleton', email='avery@example.com', place='california', alias_domain='collector.example.net')[0])
         self.assertNotIn('alias_domain', self.state['profile'])
 
+    def test_a_receipt_from_the_brokers_domain_without_the_reference_is_recorded_and_nothing_else_is(self):
+        # Many brokers open a new ticket for a letter, with their own subject and no reference. A receipt changes nothing
+        # but "acknowledged"; any other answer from the domain may be about something else and is left for the person.
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        receipt = 'Thank you for contacting us. We have received your privacy request. Your ticket number is QSS8RCWHJX.'
+        found = self.read(request, 'domain', mail('privacy@' + domain, 'Privacy request received', receipt))
+        self.assertEqual((found['kind'], self.state['requests'][request['ref']]['state']), ('received', 'acknowledged'))
+        self.assertEqual(found.get('their_ref'), 'QSS8RCWHJX')
+        self.assertIn('does not name your request', found['meaning'])
+        for body in ('Your information has been deleted.', 'Please send a copy of your passport.', 'Use our privacy portal to submit a request.'):
+            found = self.read(request, 'domain', mail('privacy@' + domain, 'Your account', body))
+            self.assertEqual((found['kind'], self.state['requests'][request['ref']]['state']), ('unconfirmed', 'acknowledged'), body)
+        forged = 'Authentication-Results: mx.example.com; dmarc=fail header.from=' + domain + '\r\n'
+        other = self.sent_request()
+        found = self.read(other, 'domain', mail('privacy@' + self.state['brokers'][other['broker']]['email'].split('@')[1], 'Received', receipt, forged))
+        self.assertEqual((found['kind'], self.state['requests'][other['ref']]['state']), ('unconfirmed', 'sent'), 'a receipt that fails the provider\'s checks changes nothing')
+
     def test_mail_your_provider_says_is_not_from_the_broker_changes_nothing(self):
         request = self.sent_request()
         address = self.state['brokers'][request['broker']]['email']

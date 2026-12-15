@@ -192,7 +192,11 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    if how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+    # A receipt from the broker's own domain, while this is the only open request there, is recorded even when it does not
+    # name the request: many brokers open a new ticket with no reference. It changes nothing but "acknowledged", so a
+    # receipt about something else costs nothing. Anything else from the domain is still left for you to read.
+    receipt = how == 'domain' and not bounce and replies.classify(replies.without_our_words(text, replies.our_letters(state, sent[ref])), state.get('learned', ())) == 'received'
+    if how == 'domain' and ref not in full and not threaded and not receipt and not (bounce and carries_sent_id(sent[ref], full)):
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
@@ -211,7 +215,10 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
-        return replies.read_reply(state, ref, text)
+        result = replies.read_reply(state, ref, text)
+        if receipt and ref not in full:
+            result['meaning'] += ' It does not name your request; it came from ' + sender + ', their own domain, where this is your only open request.'
+        return result
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
 
 
