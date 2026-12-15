@@ -170,14 +170,32 @@ def take_unshown(state):
     return state.pop('unshown', [])
 
 
-def unreadable(state, sent, seen, ref, raw, problem):
-    """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
-    the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
+def unreadable_id(raw):
+    """The ID a mail the reader cannot take apart is kept under in state['read']: its Message-ID, or a hash of all of it."""
     try:
         ident = (email.message_from_bytes(raw, policy=email.policy.default)['Message-ID'] or '').strip()
     except Exception:
         ident = ''
-    ident = ident or 'sha256:' + hashlib.sha256(raw).hexdigest()
+    return ident or 'sha256:' + hashlib.sha256(raw).hexdigest()
+
+
+def read_ids(raw):
+    """Each ID a read of this mail can keep it under in state['read']: read_message's, and unreadable's when reading
+    stops on it. The one owner of "was it read before", so the earlier-mail pass never guesses another way."""
+    ids = {unreadable_id(raw)}
+    try:
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        part = message.get_body(('plain', 'html'))
+        ids.add(identity(message, part.get_content() if part else '', raw))
+    except Exception:
+        pass
+    return ids
+
+
+def unreadable(state, sent, seen, ref, raw, problem):
+    """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
+    the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
+    ident = unreadable_id(raw)
     ref = ref or next((r for r in re.findall(r'req-[0-9a-f]{8}', raw.decode('utf-8', 'replace').lower()) if r in sent), '')
     if ident in seen:
         return None
@@ -379,14 +397,6 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             except Exception as problem:
                 return bool(unreadable(copy, sent, fresh, pick[0], raw, problem))
 
-    def read_before(raw):  # whether an earlier run read this mail, by the ID read_message keeps it under
-        try:
-            message = email.message_from_bytes(raw, policy=email.policy.default)
-            part = message.get_body(('plain', 'html'))
-            return identity(message, part.get_content() if part else '', raw) in before
-        except Exception:
-            return False
-
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
     try:
@@ -449,7 +459,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                             wanted.append((pick, item[0].split()[0], gmail, again, earlier and not ident and gmail not in held))
                 for pick, number, gmail, again, blank in wanted:
                     raw = next((item[1] for item in box.fetch(number, '(BODY.PEEK[])')[1] if isinstance(item, tuple)), None)
-                    again = again or blank and raw is not None and read_before(raw)
+                    again = again or blank and raw is not None and bool(read_ids(raw) & before)
                     if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and gmail:
                         held.add(gmail)
             if archive:

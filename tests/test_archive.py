@@ -294,3 +294,18 @@ class ArchiveTests(FdbCase):
             inbound.inbox(self.state, 'app-password-for-test', Mailbox)
         self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '102', '104'])
         self.assertTrue(self.state['archived_earlier'])
+
+    def test_an_earlier_listed_mail_the_reader_could_not_take_apart_leaves_the_inbox(self):
+        # R5.1: no Message-ID and a character set nobody knows: listed as unreadable and kept under a hash of all of it.
+        request = self.sent_request('california')
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        messages = {b'1': ('From: Privacy <privacy@' + domain + '>\r\nSubject: Re: ' + request['subject'] + '\r\nMIME-Version: 1.0\r\n'
+                           'Content-Type: text/plain; charset=iso-2022-cn\r\n\r\nYour information has been deleted.\r\n').encode()}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            os.environ.pop('FDB_IMAP_ARCHIVE', None)
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual([item['kind'] for item in inbound.inbox(self.state, 'app-password-for-test', Mailbox)], ['unreadable'])
+            os.environ['FDB_IMAP_ARCHIVE'] = 'yes'
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'not listed again')
+        self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'])
