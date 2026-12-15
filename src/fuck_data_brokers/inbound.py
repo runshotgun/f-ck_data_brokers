@@ -257,7 +257,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None,
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
-        return {'ref': ref} if look else replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
+        return replies.read_reply(state, ref, text, proves_sent=False, look=look)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
 
 
@@ -363,11 +363,12 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             state.setdefault('unshown', []).append(found)
         return found
 
-    def listable(pick, raw):  # whether mail read before would be listed if read now; nothing is recorded
+    def listable(pick, raw):  # whether mail read before would be listed if read now (consume, recording nothing)
+        fresh = set()  # its own: a mail that fails once it is marked as read is not listed, as in consume
         try:
-            return bool(read_message(state, profile, sent, mine, set(), *pick[:2], raw, pick[2], look=True))
+            return bool(read_message(state, profile, sent, mine, fresh, *pick[:2], raw, pick[2], look=True))
         except Exception as problem:
-            return bool(unreadable(state, sent, set(), pick[0], raw, problem))
+            return bool(unreadable(state, sent, fresh, pick[0], raw, problem))
 
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
@@ -431,7 +432,6 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                     if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and ident:
                         held.add(ident)
             if archive:
-                held &= {ident for _, _, ident in where}  # one no longer in a folder read has left the inbox already
                 state.update(archive=sorted(held), archived_earlier=True, read=sorted(seen))
                 storage.save(state)  # the reads are kept before the mailbox changes
                 for folder in dict.fromkeys(name for name, _, _ in where):
@@ -443,6 +443,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                         raise errors.Oops('Gmail did not archive the mail just read in ' + folder + '. It is still in your inbox; the next run tries again.')
                     held -= set(done.values())
                     state['archive'] = sorted(held)
+                    storage.save(state)  # a mail archived is off the list before the next folder
     except ssl.SSLCertVerificationError:
         raise errors.Oops(mailsettings.CERT_HELP) from None
     except imaplib.IMAP4.error as problem:

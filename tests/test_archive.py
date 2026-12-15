@@ -5,7 +5,7 @@ import os
 import re
 from unittest import mock
 
-from fuck_data_brokers import clock, errors, inbound, storage
+from fuck_data_brokers import clock, errors, inbound, storage, tracker
 
 from . import test_inbox
 from .support import FdbCase
@@ -179,3 +179,24 @@ class ArchiveTests(FdbCase):
         self.assertEqual(len(saved['unshown']), 2, 'both still shown by the next command')
         self.assertIn('<acted@example.com>', saved['read'])
         self.assertEqual([c[1] for c in calls if c[0] == 'select'], ['INBOX', 'Brokers', 'INBOX', 'Brokers'])
+
+    def test_mail_that_reading_turns_down_stays_when_earlier_mail_is_looked_at(self):
+        # R2.2: a reply in the thread of one letter that names only another broker's request is turned down when it is
+        # read (Issue 113). Read before archiving was set, the earlier-mail pass makes the same checks and leaves it.
+        self.person('california')
+        first, other = tracker.prepare(self.state, 2)
+        tracker.mark_sent(self.state, [first['ref'], other['ref']])
+        first['sent_ids'] = ['<first-letter@example.com>']
+        domain = self.state['brokers'][first['broker']]['email'].split('@')[1]
+        messages = {b'1': self.raw_mail('Privacy <privacy@' + domain + '>', 'Your request', 'About ' + other['ref'] + ': your data has been deleted.',
+                                        '<mixed@example.com>', headers={'In-Reply-To': '<first-letter@example.com>'})}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            os.environ.pop('FDB_IMAP_ARCHIVE', None)
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'turned down, not listed')
+            self.assertIn('<mixed@example.com>', self.state['read'])
+            os.environ['FDB_IMAP_ARCHIVE'] = 'yes'
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertFalse([c for c in calls if c[0] == 'uid'])
+        self.assertEqual(self.state['requests'][other['ref']]['state'], 'sent', 'nothing recorded')
