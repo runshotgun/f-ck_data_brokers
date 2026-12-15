@@ -6,8 +6,8 @@ A fork of [gary23w/f-ck_data_brokers](https://github.com/gary23w/f-ck_data_broke
 
 | Fix | What it changes |
 |---|---|
-| Threaded replies | A reply whose In-Reply-To or References names a letter's Message-ID is that letter's reply, from any domain (a broker can forward the letter to a contractor). The header pass reads those lines too, so a reply with a new subject is found. A thread that names the letters of two requests counts for neither. IMAP and the Gmail API only: Microsoft Graph lists no such lines. |
-| Domain receipts | A "we received your request" from the broker's own domain that does not name the request is recorded (acknowledged), while the letter is out and waiting. Any other such mail is still left for you to read. |
+| Threaded replies | A reply whose In-Reply-To or References names a letter's Message-ID is that letter's reply, from any domain (a broker can forward the letter to a contractor). The header pass reads those lines too, so a reply with a new subject is found. A thread that names the letters of two requests counts for neither, also when the mail repeats a header line. IMAP, Gmail API and Microsoft Graph. |
+| Domain receipts | A "we received your privacy request" from the broker's own domain that does not name the request is recorded (acknowledged), while the letter is out and waiting. It must name a privacy request; any other such mail is still left for you to read. Mail read from the inbox never marks a letter redrafted in the same run as sent. |
 | Other names | An optional "other names" profile field: letters say "I am A, also known as B" and list each name; the forms page has a button for each. |
 | Subject folding | No double space in a subject with accents on Python 3.8 to 3.12. |
 
@@ -23,9 +23,10 @@ fork/sync.sh --no-push  # a dry run: merge and test, then undo the merge
 It starts from the fork's `main` on GitHub. It stops with a message and changes nothing on GitHub when:
 
 - local `main` has commits that are not on GitHub (exit 1): a fix goes in through a pull request;
+- the merge has a conflict (exit 2): it names the files, so you resolve it by hand on a branch;
+- the tests fail after the merge (exit 3): fix them on a branch.
 
-- the merge has a conflict (exit 2): it names the files and undoes the merge, so you resolve it by hand;
-- the tests fail after the merge (exit 3): nothing is pushed.
+Each stop, and the dry run, puts local `main` back where it started.
 
 It prints the upstream code changes since the last sync (the broker lists left out). Read them before you install the new version.
 
