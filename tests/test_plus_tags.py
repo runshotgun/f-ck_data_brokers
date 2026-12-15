@@ -159,7 +159,7 @@ class PlusTagTests(FdbCase):
         self.assertEqual([(item['ref'], item['kind']) for item in found], [(second['ref'], 'done')])
         self.assertEqual(first['state'], 'sent')
 
-    def test_with_a_microsoft_mailbox_drafts_setup_and_the_send_page_use_the_mailbox(self):
+    def test_with_a_microsoft_mailbox_setup_says_the_mailbox_and_drafts_keep_the_plus_from(self):
         self.person()
         mailsettings.save({'transport': 'graph', 'tenant': 'common', 'client_id': 'desktop', 'email': 'avery@example.com'})
         storage.save(self.state)
@@ -172,11 +172,39 @@ class PlusTagTests(FdbCase):
         request = tracker.prepare(self.state, 1)[0]
         reply_to = 'avery+' + person.broker_tag(self.state['profile'], self.state['brokers'][request['broker']]) + '@example.com'
         draft = email.message_from_bytes(Path(request['draft']).read_bytes(), policy=email.policy.default)
-        self.assertEqual((draft['From'], draft['Reply-To']), ('avery@example.com', reply_to))
+        # Your mail app sends a draft from its own account; the tool's own send goes from the mailbox (test below).
+        self.assertEqual((draft['From'], draft['Reply-To']), ('avery+privacy@example.com', reply_to))
         page = Path(pages.write_send_page(self.state)).read_text(encoding='utf-8')
-        self.assertNotIn('avery+privacy@', page)
+        self.assertIn('From:</b> avery+privacy@', page)
         self.assertIn('Reply-To:</b> ' + reply_to, page)
         self.assertEqual(tracker.redraft(self.state), [], 'the draft already says what goes out')
+        mailsettings.save({'transport': 'smtp'})  # a new host never makes a draft stale
+        self.assertEqual(tracker.redraft(self.state), [])
+        self.assertEqual(email.message_from_bytes(Path(request['draft']).read_bytes(), policy=email.policy.default)['From'], 'avery+privacy@example.com')
+
+    def test_a_tag_never_acts_even_when_the_mail_names_the_request(self):
+        self.person()
+        first, second = tracker.prepare(self.state, 2)
+        tracker.mark_sent(self.state, [first['ref'], second['ref']])
+        self.state['profile']['plus_tag'] = 'privacy'
+        self.state['brokers'][second['broker']]['email'] = 'privacy@' + self.state['brokers'][first['broker']]['email'].split('@')[1]  # one domain, two open requests
+        tag = 'avery+' + person.broker_tag(self.state['profile'], self.state['brokers'][first['broker']]) + '@example.com'
+        sender = 'support@' + self.state['brokers'][first['broker']]['email'].split('@')[1]
+        found, _ = self.read(first, {b'1': self.raw_mail(sender, 'Your data', 'About ' + first['ref'] + ': we have deleted your record.', '<r1@x>', headers={'To': tag})})
+        self.assertEqual([(item['ref'], item['kind']) for item in found], [(first['ref'], 'unconfirmed')])
+        self.assertEqual(first['state'], 'sent')
+
+    def test_a_broker_whose_name_is_the_plus_word_still_gets_its_own_reply_address(self):
+        self.person()
+        broker = {'name': 'Spokeo'}
+        self.state['profile']['plus_tag'] = 'spokeo'
+        self.assertEqual(person.sending(person.for_broker(self.state['profile'], broker)), ('avery+spokeo@example.com', 'avery+reply-spokeo@example.com'))
+        storage.save(self.state)
+        with contextlib.redirect_stdout(io.StringIO()) as shown, contextlib.redirect_stderr(shown):
+            code = cli.main(['setup', '--plus', 'spokeo'])
+        self.assertEqual(code, 0, shown.getvalue())
+        self.assertNotIn('Plus addressing is off', shown.getvalue())
+        self.assertIn('avery+reply-spokeo@example.com', shown.getvalue())
 
     def test_two_brokers_with_the_same_plus_word_leave_the_mail_to_the_upstream_rules(self):
         self.person()

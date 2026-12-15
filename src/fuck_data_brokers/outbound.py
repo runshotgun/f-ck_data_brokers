@@ -88,9 +88,11 @@ def make_email(profile, to, subject, body, cte=None, host=None):
 def write_draft(profile, to, subject, body, ref, label):
     # A draft is written as plain text, with none of the quoted-printable "=" line breaks that some mail programs
     # misread, showing "eras=re" for "erasure" (issue 53). Mail the tool sends itself is still encoded for the wire.
+    # A draft is sent by your mail app, from its own account, so it carries the From the letter asks for: the host rule
+    # (MAILBOX_ONLY) is for the tool's own sends, and the host can change after the draft is written.
     path = storage.outbox(ref + '-' + label + '.eml')
     with storage.private_output(path) as draft:
-        draft.write(bytes(make_email(profile, to, subject, body, '8bit')))
+        draft.write(bytes(make_email(profile, to, subject, body, '8bit', host='')))
     return str(path)
 
 
@@ -117,7 +119,8 @@ def sending_host(profile):
 
 def sending(profile, host=None):
     """The From and Reply-To ('' for none) of a letter written with `profile` (person.for_broker's result) and sent
-    through `host` (by default your own sending host). Drafts, the send page, setup and sends all use it."""
+    through `host` (by default your own sending host). Sends and the setup message use it; drafts and the send page,
+    which your mail app sends from its own account, use person.sending."""
     sender, reply_to = person.sending(profile)
     mailbox = profile.get('mailbox')
     if reply_to and mailbox and person.unplussed(sender) == mailbox.lower():

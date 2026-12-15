@@ -57,9 +57,11 @@ def broker_words(broker):
 
 def broker_tag(profile, broker):
     """The plus word that names a broker in your address: its name words, cut so the local part stays within the
-    64 octets SMTP allows (RFC 5321 4.5.3.1.1). Sending and matching both use it, so they always agree."""
+    64 octets SMTP allows (RFC 5321 4.5.3.1.1). Sending and matching both use it, so they always agree. The sending word
+    is on every letter, so a broker whose name gives that word gets "reply-" in front of it: its replies still name it."""
     room = 64 - len(profile['email'].rsplit('@', 1)[0].encode('utf-8')) - 1
-    return broker_words(broker)[:room].strip('-') or 'broker'
+    word = broker_words(broker)[:room].strip('-') or 'broker'
+    return word if word != profile.get('plus_tag') else ('reply-' + word)[:room].strip('-')
 
 
 def unplussed(address):

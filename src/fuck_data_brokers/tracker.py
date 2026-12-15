@@ -78,7 +78,7 @@ def redraft(state):
         if not forms and templates.ID_WALL in request['body']:  # it goes by email because their form demanded ID, and still says so
             body = templates.with_id_wall(body, ref)
         # A new plus word changes only the From line of the draft file, not the letter, so the file is read too.
-        if (subject, body, law) == (request['subject'], request['body'], request['law']) and (forms or outbound.draft_sending(request.get('draft')) in (None, outbound.sending(mine))):
+        if (subject, body, law) == (request['subject'], request['body'], request['law']) and (forms or outbound.draft_sending(request.get('draft')) in (None, person.sending(mine))):
             continue
         request.update(law=law, subject=subject, body=body, **({} if forms else {'draft': outbound.write_draft(mine, broker['email'], subject, body, ref, 'request')}))
         records.log(request, 'Written again with your new details.')
@@ -87,7 +87,7 @@ def redraft(state):
         request = state['requests'].get(item['ref'])
         broker = request and state.get('brokers', {}).get(request['broker'])
         path = broker and broker.get('email') and storage.outbox(item['ref'] + '-' + item['label'] + '.eml')
-        if path and outbound.draft_sending(path) not in (None, outbound.sending(person.for_broker(profile, broker))):
+        if path and outbound.draft_sending(path) not in (None, person.sending(person.for_broker(profile, broker))):
             outbound.write_draft(person.for_broker(profile, broker), broker['email'], item['subject'], item['body'], item['ref'], item['label'])
     return done
 

@@ -3,7 +3,7 @@
 import html
 import urllib.parse
 
-from . import formcheck, outbound, person, records, storage
+from . import formcheck, person, records, storage
 
 
 def refresh_pages(state):
@@ -43,7 +43,7 @@ def write_send_page(state):
             continue
         link, paste = mail_link(to, subject, body)
         # A mail link cannot choose the From address, and the letter says which one it is written from
-        sender, reply_to = outbound.sending(person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']]))
+        sender, reply_to = person.sending(person.for_broker(state['profile'], state['brokers'][state['requests'][item['ref']]['broker']]))
         own = ('' if sender == state['profile']['email'] else '<p><b>From:</b> ' + e(sender) + ' <button data-copy="' + e(sender) + '">Copy from address</button></p>') + (
             '<p><b>Reply-To:</b> ' + e(reply_to) + ' <button data-copy="' + e(reply_to) + '">Copy reply address</button> A mail link cannot set it: add it in your mail app, '
             'or the broker\'s reply goes to the From address (the first letter also asks them to reply to it).</p>' if reply_to else '')

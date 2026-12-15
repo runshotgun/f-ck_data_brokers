@@ -226,11 +226,13 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    if how in ('domain', 'tag') and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
-        # A plus address only names the broker: the word is easy to guess, and the broker can write to it about an account.
+    if how == 'tag' or how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+        # A plus address only names the broker, whatever the mail says: the word is easy to guess, and the broker can write
+        # to it about an account. Only the upstream rules (subject, thread, the domain's only open request) let mail act.
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
-                'meaning': ('Mail came to the address you gave ' + broker['name'] + ', from ' + (sender or 'an unknown address') if how == 'tag' else 'Mail came from ' + sender + ', the broker\'s own domain') +
-                           ', but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
+                'meaning': ('Mail came to the address you gave ' + broker['name'] + ', from ' + (sender or 'an unknown address') + '. That address names only the broker, not your request, so I changed nothing'
+                            if how == 'tag' else 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing') +
+                           ': it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail that says it is from ' + (sender or 'an unknown address') + ' did not pass your mail provider\'s checks that it really comes from that domain, so I changed nothing. '
