@@ -284,7 +284,7 @@ def imap_folder(name):
     return '"' + wire.replace('\\', '\\\\').replace('"', '\\"') + '"' if re.search(r'[ "\\]', wire) else wire
 
 
-def inbox(state, password=None, connect=None, missing=None, interactive=False):
+def inbox(state, password=None, connect=None, missing=None, interactive=False, found=None):
     """Read the brokers' replies straight from your own mailbox, the way a mail app does: this computer to your
     provider, nobody in between. It only looks, it changes nothing there, and it asks only for mail about your requests:
     mail whose subject carries one of your references, bounces, whose copy of your letter carries one, and mail from the
@@ -295,7 +295,9 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
     that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
     name the request, such as a receipt from a company you are also a customer of, is listed for you to read and changes
     nothing."""
-    profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
+    # Each mail read is marked as read, also when a later one stops the run (a dropped line, a message too big to download).
+    # A caller that passes its own found list keeps what was read before the stop, to show it: no later run reads it again.
+    profile, out, seen = person.need_profile(state), [] if found is None else found, set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}
     domains = {}

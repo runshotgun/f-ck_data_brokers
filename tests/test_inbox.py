@@ -10,7 +10,7 @@ import os
 import re
 from unittest import mock
 
-from fuck_data_brokers import clock, commands, errors, inbound, person, records, tracker
+from fuck_data_brokers import clock, commands, errors, inbound, mcp_server, person, records, tracker
 
 from .support import FdbCase
 
@@ -274,7 +274,7 @@ class InboxTests(FdbCase):
     def test_the_inbox_command_names_a_folder_it_could_not_find(self):
         self.sent_request('california')
 
-        def found_nothing(state, password=None, connect=None, missing=None):
+        def found_nothing(state, password=None, connect=None, missing=None, found=None):
             missing.append('Brokres')
             return []
 
@@ -561,9 +561,51 @@ class InboxTests(FdbCase):
     def test_the_scheduled_run_says_what_each_mail_is(self):
         request = self.sent_request('california')
         item = {'ref': request['ref'], 'broker': 'Example Broker', 'kind': 'unconfirmed', 'answer': None, 'meaning': 'Read it yourself.'}
-        with mock.patch.object(inbound, 'inbox', mock.Mock(return_value=[item])):
+
+        def reads(state, *_, found=None, **__):
+            found.append(item)
+            return found
+        with mock.patch.object(inbound, 'inbox', mock.Mock(side_effect=reads)):
             done = tracker.routine(self.state, 1, read=True)
         self.assertIn('Example Broker (' + request['ref'] + '): Read it yourself.', done['notes'], 'it is marked as read, so no later run shows it')
+
+    def test_mail_read_before_the_mailbox_stops_is_still_reported(self):
+        """Review R9.1: each mail is marked as read when it is read, so when a later one stops the run (a dropped line,
+        a message too big to download), the ones before it are shown now: no later run reads them again."""
+        request = self.sent_request('california')
+        broker = self.state['brokers'][request['broker']]
+        domain = broker['email'].split('@')[1]
+        first = self.raw_mail('Privacy Team <privacy@' + domain + '>', 'Re: ' + request['subject'], 'Your information has been deleted.', '<first@example.com>')
+        second = self.raw_mail('Privacy Team <privacy@' + domain + '>', 'Re: ' + request['subject'], 'One more thing.', '<second@example.com>')
+        Mailbox, _ = self.imap_server({'all': {b'1': first, b'2': second}})
+
+        class Dropped(Mailbox):
+            def fetch(self, number, what):
+                if number == b'2' and not what.startswith('(INTERNALDATE'):
+                    raise ConnectionResetError('the line dropped')
+                return super().fetch(number, what)
+        os.environ['FDB_IMAP_HOST'] = 'imap.example.org'
+        found = []
+        with self.assertRaises(ConnectionResetError):
+            inbound.inbox(self.state, 'app-password-for-test', Dropped, found=found)
+        self.assertEqual([item['ref'] for item in found], [request['ref']], 'the mail read before the stop is kept for the caller')
+        self.assertIn('<first@example.com>', self.state['read'], 'and it is marked as read')
+
+        def stops(state, *_, found=None, **__):
+            found.append({'ref': request['ref'], 'broker': 'Example Broker', 'kind': 'unconfirmed', 'answer': None, 'meaning': 'Read it yourself.'})
+            raise OSError('Microsoft Graph sent more than 16 MiB')
+        with mock.patch.object(inbound, 'inbox', mock.Mock(side_effect=stops)):
+            done = tracker.routine(self.state, 1, read=True)
+        self.assertIn('Example Broker (' + request['ref'] + '): Read it yourself.', done['notes'], done['notes'])
+        self.assertIn('Your mailbox was not read to the end: Microsoft Graph sent more than 16 MiB', done['notes'])
+        with mock.patch.object(inbound, 'inbox', mock.Mock(side_effect=stops)), mock.patch.dict(os.environ, {'FDB_SMTP_PASS': 'app-password-for-test'}):
+            out = mcp_server.call_tool('fdb_check_inbox', {})
+        self.assertEqual((out['new_replies'], out['stopped']), (1, 'Reading stopped after these replies: Microsoft Graph sent more than 16 MiB'))
+        printed = io.StringIO()
+        with mock.patch.object(inbound, 'inbox', mock.Mock(side_effect=stops)), mock.patch.object(inbound, 'imap_host', mock.Mock()), \
+                mock.patch.object(commands, 'mail_password', mock.Mock(return_value='x')), contextlib.redirect_stdout(printed), self.assertRaises(OSError):
+            commands.do_inbox(self.state)
+        self.assertIn('Example Broker: Read it yourself.', printed.getvalue())
 
     def test_the_reading_server_stays_with_the_sending_servers_company(self):
         """The app password goes to the reading server, so a name that only contains "smtp" is never rewritten into

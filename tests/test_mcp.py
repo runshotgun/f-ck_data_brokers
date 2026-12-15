@@ -66,7 +66,7 @@ class McpTests(FdbCase):
         storage.save(self.state)
         looked = []
 
-        def fake_inbox(state, password=None, connect=None, missing=None):
+        def fake_inbox(state, password=None, connect=None, missing=None, found=None):
             looked.append(password)
             state['read'] = ['<one@example.com>']
             return [{'ref': request['ref'], 'broker': 'Example Broker 1', 'kind': 'wants_id', 'meaning': 'They want ID.', 'answer': {'subject': 'Re: x', 'body': 'No.'}},
