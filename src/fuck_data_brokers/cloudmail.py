@@ -2,7 +2,6 @@
 
 import base64
 import datetime
-import email.policy
 import os
 import re
 import time
@@ -57,7 +56,7 @@ class Graph:
         self.address = me.get('mail') or me.get('userPrincipalName')
 
     def send(self, message):
-        data = base64.b64encode(message.as_bytes(policy=email.policy.SMTP))
+        data = base64.b64encode(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         mailapi.request(self.host, '/v1.0/me/sendMail', {**self.headers, 'Content-Type': 'text/plain'},
                         data, expect=(202,), raw=True)
 

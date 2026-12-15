@@ -1,9 +1,13 @@
 """Sending: the send page, drafts, and SMTP through a stand-in server."""
 
 import contextlib
+import email
+import email.header
+import email.policy
 import getpass
 import io
 import os
+import re
 import ssl
 import urllib.parse
 from pathlib import Path
@@ -15,6 +19,23 @@ from .support import FdbCase, REGISTRY
 
 
 class SendingTests(FdbCase):
+    def test_a_subject_with_accents_reads_with_one_space_however_it_is_folded(self):
+        # Python 3.8 to 3.12 folded "from Avery Ménard" as "from Avery \\n =?utf-8?q?M=C3=A9nard?=", which mail apps show
+        # with two spaces. Unfolded as RFC 5322 says (only the line break goes), the subject must read as it was written.
+        for name in ('Avery Ménard-Exampleton', 'Ávery Ménard-Exampleton-Smith', '日本 太郎'):
+            subject = 'Quebec Law 25 cessation of dissemination request from ' + name + ' [req-1a2b3c4d]'
+            message = outbound.ready_message({'email': 'avery@example.com'}, {'to': 'privacy@broker.example.com', 'subject': subject, 'body': 'Hello.'})
+            for raw in (bytes(message), message.as_bytes(policy=message.policy.clone(linesep='\r\n')),
+                        Path(outbound.write_draft({'email': 'avery@example.com'}, 'privacy@broker.example.com', subject, 'Hello.', 'req-1a2b3c4d', 'request')).read_bytes()):
+                head = raw.decode('ascii').split('\r\n\r\n' if b'\r\n' in raw else '\n\n')[0]
+                folded = re.search(r'^Subject: (.*(?:\r?\n[ \t].*)*)', head, re.M).group(1)
+                self.assertTrue(all(len(line) <= 78 for line in head.splitlines()), head)
+                unfolded = re.sub(r'\r?\n(?=[ \t])', '', folded)
+                self.assertEqual(str(email.header.make_header(email.header.decode_header(unfolded))), subject, folded)
+                self.assertEqual(email.message_from_bytes(raw, policy=email.policy.default)['Subject'], subject)
+        plain = outbound.ready_message({'email': 'avery@example.com'}, {'to': 'privacy@broker.example.com', 'subject': 'Request from Avery [req-1a2b3c4d]', 'body': 'Hello.'})
+        self.assertIn(b'Subject: Request from Avery [req-1a2b3c4d]\n', bytes(plain), 'an ASCII subject is written as before')
+
     def test_the_pages_never_offer_a_letter_that_went_out(self):
         self.person('california')
         letters = tracker.prepare(self.state, 3)

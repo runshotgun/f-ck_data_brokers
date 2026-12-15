@@ -1,6 +1,8 @@
 """Sending through your own mailbox: drafts on disk, and SMTP with an app password or Bridge password."""
 
 import email
+import email.header
+import email.policy
 import email.utils
 import re
 import smtplib
@@ -53,8 +55,29 @@ def check_sign_in(profile):
                    'so use setup --mail graph for Microsoft sign-in or use the send page.')
 
 
+class MailPolicy(email.policy.EmailPolicy):
+    """The standard policy, except for a Subject with letters outside ASCII. Python 3.8 to 3.12 fold such a subject as
+    "from Avery \\n =?utf-8?q?M=C3=A9nard?=": the space left at the end of the line and the fold make two spaces, and mail
+    apps show "Avery  Ménard". email.header writes the whole subject as encoded words (RFC 2047) instead, whose fold
+    readers drop. With SMTPUTF8 (utf8=True) the subject goes as UTF-8 and the standard folding is kept."""
+
+    def encoded_subject(self, name, value):
+        return name.lower() == 'subject' and not self.utf8 and not str(value).isascii()
+
+    def fold(self, name, value):
+        if self.encoded_subject(name, value):
+            return name + ': ' + email.header.Header(str(value), 'utf-8', header_name=name).encode(linesep=self.linesep) + self.linesep
+        return super().fold(name, value)
+
+    def fold_binary(self, name, value):
+        return self.fold(name, value).encode('ascii') if self.encoded_subject(name, value) else super().fold_binary(name, value)
+
+
+POLICY = MailPolicy()
+
+
 def make_email(profile, to, subject, body, cte=None):
-    message = EmailMessage()
+    message = EmailMessage(policy=POLICY)
     message['From'], message['To'], message['Subject'] = profile['email'], to, subject
     message.set_content(body, cte=cte)
     return message

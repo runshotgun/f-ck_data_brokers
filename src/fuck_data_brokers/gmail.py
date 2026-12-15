@@ -1,7 +1,6 @@
 """Gmail API with a desktop OAuth client and a short-lived loopback callback."""
 
 import base64
-import email.policy
 import hashlib
 import http.server
 import json
@@ -90,7 +89,7 @@ class Gmail:
         self.address = mailapi.request(self.host, self.base + '/profile', self.headers).get('emailAddress')
 
     def send(self, message):
-        raw = encoded(message.as_bytes(policy=email.policy.SMTP))
+        raw = encoded(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         result = mailapi.request(self.host, self.base + '/messages/send', {**self.headers, 'Content-Type': 'application/json'},
                                  json.dumps({'raw': raw}).encode())
         if not result.get('id'):
