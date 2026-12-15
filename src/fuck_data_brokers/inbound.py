@@ -1,4 +1,5 @@
-"""Reading replies straight from your own mailbox, read-only, with the same app password as sending."""
+"""Reading replies straight from your own mailbox, with the same app password as sending. It only reads, unless
+FDB_IMAP_ARCHIVE takes the mail it read out of a Gmail inbox."""
 
 import base64
 import email
@@ -12,8 +13,9 @@ import re
 import socket
 import ssl
 import time
+from copy import deepcopy
 
-from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies
+from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies, storage
 
 
 reading_server = mailsettings.reading_server
@@ -168,14 +170,32 @@ def take_unshown(state):
     return state.pop('unshown', [])
 
 
-def unreadable(state, sent, seen, ref, raw, problem):
-    """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
-    the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
+def unreadable_id(raw):
+    """The ID a mail the reader cannot take apart is kept under in state['read']: its Message-ID, or a hash of all of it."""
     try:
         ident = (email.message_from_bytes(raw, policy=email.policy.default)['Message-ID'] or '').strip()
     except Exception:
         ident = ''
-    ident = ident or 'sha256:' + hashlib.sha256(raw).hexdigest()
+    return ident or 'sha256:' + hashlib.sha256(raw).hexdigest()
+
+
+def read_ids(raw):
+    """Each ID a read of this mail can keep it under in state['read']: read_message's, and unreadable's when reading
+    stops on it. The one owner of "was it read before", so the earlier-mail pass never guesses another way."""
+    ids = {unreadable_id(raw)}
+    try:
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        part = message.get_body(('plain', 'html'))
+        ids.add(identity(message, part.get_content() if part else '', raw))
+    except Exception:
+        pass
+    return ids
+
+
+def unreadable(state, sent, seen, ref, raw, problem):
+    """One message the reader cannot take apart, such as one in a character set nobody knows. It is listed once, and
+    the rest are still read: one odd message, or one made to trip the reader, must not stop every run after it."""
+    ident = unreadable_id(raw)
     ref = ref or next((r for r in re.findall(r'req-[0-9a-f]{8}', raw.decode('utf-8', 'replace').lower()) if r in sent), '')
     if ident in seen:
         return None
@@ -193,13 +213,18 @@ def yours(profile, mine, sender):
     return sender in mine or person.mailbox_key(sender) in {person.mailbox_key(address) for address in mine} or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
+def identity(message, body, raw):
+    """The ID a read mail is kept under in state['read']: its Message-ID, or for mail without one a hash of what it says."""
+    stable = '\0'.join(str(v or '') for v in (message['From'], message['Date'], message['Subject'], body))
+    return (message['Message-ID'] or '').strip() or ('sha256:' + hashlib.sha256(stable.encode('utf-8') if stable.strip('\0') else raw).hexdigest())
+
+
 def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
     """What one downloaded message means for your requests: an item to list, or None for mail that is not about them."""
     message = email.message_from_bytes(raw, policy=email.policy.default)
     sender, part = addresses.sender(message['From']), message.get_body(('plain', 'html'))
     body = part.get_content() if part else ''
-    stable = '\0'.join(str(v or '') for v in (message['From'], message['Date'], message['Subject'], body))
-    ident = (message['Message-ID'] or '').strip() or ('sha256:' + hashlib.sha256(stable.encode('utf-8') if stable.strip('\0') else raw).hexdigest())
+    ident = identity(message, body, raw)
     full = (raw.decode('utf-8', 'replace') + ' '.join(str(piece.get_content()) for piece in message.walk() if piece.get_content_maintype() == 'text')).lower()  # decoded, so no line break splits an address
     bounce = how == 'bounce' or sender.split('@')[0] in DAEMONS or any(piece.get_content_type() == 'message/delivery-status' for piece in message.walk())
     if ref is None:  # a bounce carries a copy of the letter's headers, and so its reference, in a part of its own
@@ -260,6 +285,14 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
 
 
 MISSING_FOLDERS = 'Not read, because your mailbox has no folder by this name (check FDB_IMAP_FOLDERS): '
+ARCHIVE_GMAIL_ONLY = 'FDB_IMAP_ARCHIVE is set, but archiving works only with Gmail (IMAP labels), and this mailbox is not Gmail. Unset FDB_IMAP_ARCHIVE to read it.'
+
+
+def archiving():
+    """FDB_IMAP_ARCHIVE=yes takes each mail the inbox lists out of the Gmail inbox, once what was read is saved; on the
+    first such run, also each mail an earlier run read that it would list now. Off by default: the inbox step then only
+    looks, as upstream does."""
+    return os.environ.get('FDB_IMAP_ARCHIVE', '').strip().lower() in ('1', 'yes', 'true', 'on')
 
 
 def mail_folders():
@@ -300,7 +333,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
     own mail domain and names the request, answers in the thread of the letter (In-Reply-To, References), or is a bounce
     that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
     name the request, such as a receipt from a company you are also a customer of, is listed for you to read and changes
-    nothing."""
+    nothing. With FDB_IMAP_ARCHIVE (Gmail only), each mail it lists leaves the inbox and stays in All Mail (archiving())."""
     profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}
@@ -310,9 +343,9 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if domain and request['state'] not in CLOSED and domain not in SHARED_MAIL | {a.split('@')[-1] for a in mine}:
             domains.setdefault(domain, []).append(ref)
 
-    def match_header(sender, subject, ident, arrived, thread='', recipients=''):
+    def match_header(sender, subject, ident, arrived, thread='', recipients='', again=False):
         sender = addresses.sender(sender)
-        if (ident or '').strip() in seen or yours(profile, mine, sender):
+        if not again and (ident or '').strip() in seen or yours(profile, mine, sender):
             return None
         ref = next((r for r in re.findall(r'req-[0-9a-f]{8}', str(subject).lower()) if r in sent), None)
         if ref:
@@ -351,6 +384,18 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             # a failed send in the same run) never loses it: the next command that shows replies shows it (take_unshown).
             out.append(found)
             state.setdefault('unshown', []).append(found)
+        return found
+
+    def listable(pick, raw):
+        # Whether mail read before would be listed if read now: consume itself, run on a copy of the state, with drafts
+        # written to a folder that is deleted after. The same code decides, so a look never disagrees with a read; the copy
+        # and its own seen set are thrown away, so nothing is recorded twice.
+        copy, fresh = deepcopy(state), set()
+        with storage.outbox_aside():
+            try:
+                return bool(read_message(copy, profile, sent, mine, fresh, *pick[:2], raw, pick[2]))
+            except Exception as problem:
+                return bool(unreadable(copy, sent, fresh, pick[0], raw, problem))
 
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
@@ -372,13 +417,23 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         host = imap_host(profile)
         options = mailsettings.endpoint(profile, 'IMAP')
         password = password or mailsettings.password(profile, 'IMAP', options)
+        archive = archiving()
+        # One owner for archiving: the Gmail message IDs (X-GM-MSGID, one per mail, unlike a Message-ID header anyone can
+        # copy) in state['archive'] wait to leave the inbox. Mail is put there when it is listed, or, once (D14), when it was
+        # read before and would be listed now. They leave by UID, after the reads are saved, so a stop keeps every reply.
+        held, where = set(state.get('archive', [])), []  # where: (folder, UID, Gmail ID) of each mail looked at
+        earlier = archive and not state.get('archived_earlier')
+        before, skipped = frozenset(seen), False  # read by earlier runs, not this one; skipped: a folder could not be opened
         with reach(connect, host, options) as box:
             box.login(options['user'], password)
+            if archive and 'X-GM-EXT-1' not in box.capabilities:  # a delete or a move elsewhere could lose mail: Gmail's labels only
+                raise errors.Oops(ARCHIVE_GMAIL_ONLY)
             for folder in mail_folders():
-                # A folder the server does not have answers NO and is passed over.
+                # A folder the server does not have answers NO and is passed over. Reading opens it read-only.
                 if box.select(imap_folder(folder), readonly=True)[0] != 'OK':
                     if missing is not None:  # a typo in FDB_IMAP_FOLDERS would otherwise read nothing without a word
                         missing.append(folder)
+                    skipped = True
                     continue
                 # One search for everything since the first letter went out, and eight header lines of each; the matching is
                 # done here. Two requests to the server however many letters are out, and a message read before is not
@@ -387,20 +442,40 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
                 wanted = []
                 for start in range(0, len(numbers), 500):
-                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
+                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(' + 'UID X-GM-MSGID ' * archive + 'INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '))
+                            ident, gmail = (head['Message-ID'] or '').strip(), (re.findall(rb'X-GM-MSGID (\d+)', item[0]) or [b''])[0].decode()
+                            again = earlier and ident in before and gmail not in held  # read before: looked at again once, to archive it
+                            pick = match_header(head['From'], head['Subject'], ident, time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '), again)
                         except Exception:
                             continue
+                        if archive and gmail:
+                            where.append((folder, (re.findall(rb'\bUID (\d+)', item[0]) or [b''])[0].decode(), gmail))
                         if pick:
-                            wanted.append((pick, item[0].split()[0]))
-                for pick, number in wanted:
+                            # Mail without a Message-ID is kept as read under a hash of what it says: known only once it is downloaded.
+                            wanted.append((pick, item[0].split()[0], gmail, again, earlier and not ident and gmail not in held))
+                for pick, number, gmail, again, blank in wanted:
                     raw = next((item[1] for item in box.fetch(number, '(BODY.PEEK[])')[1] if isinstance(item, tuple)), None)
-                    if raw is not None:
-                        consume(pick, raw)
+                    again = again or blank and raw is not None and bool(read_ids(raw) & before)
+                    if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and gmail:
+                        held.add(gmail)
+            if archive:
+                # The earlier-mail pass is done once every folder was read; a folder name fixed later still gets it.
+                state.update(archive=sorted(held), archived_earlier=bool(state.get('archived_earlier')) or not skipped, read=sorted(seen))
+                storage.save(state)  # the reads are kept before the mailbox changes
+                for folder in dict.fromkeys(name for name, _, _ in where):
+                    done = {uid: gmail for name, uid, gmail in where if name == folder and uid and gmail in held}
+                    if not done:
+                        continue
+                    # By UID, in one command: Gmail drops the Inbox label (in every folder at once) and the mail stays in All Mail.
+                    if box.select(imap_folder(folder))[0] != 'OK' or box.uid('STORE', ','.join(done), '-X-GM-LABELS', '(\\Inbox)')[0] != 'OK':
+                        raise errors.Oops('Gmail did not archive the mail just read in ' + folder + '. It is still in your inbox; the next run tries again.')
+                    held -= set(done.values())
+                    state['archive'] = sorted(held)
+                    storage.save(state)  # a mail archived is off the list before the next folder
     except ssl.SSLCertVerificationError:
         raise errors.Oops(mailsettings.CERT_HELP) from None
     except imaplib.IMAP4.error as problem:
