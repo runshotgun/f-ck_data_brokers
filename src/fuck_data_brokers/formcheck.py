@@ -93,7 +93,8 @@ def form_link(text, broker, profile, ref=''):
     """The form a reply sends you to, if it names one we may read. A link carrying your email address or the request's
     reference was made for you alone, so it is never kept: following it would tell them you read their mail."""
     text = html.unescape(str(text))
-    mine = [v.strip().lower() for v in ','.join(filter(None, (profile.get('email'), profile.get('email2'), ref))).split(',') if v.strip()]
+    # 'sender' is the From of a plus-address letter (you+privacy@): a link a broker makes from it is yours alone too.
+    mine = [v.strip().lower() for v in ','.join(filter(None, (profile.get('email'), profile.get('email2'), profile.get('sender'), ref))).split(',') if v.strip()]
     best, score = '', -1
     for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
         url = found.group(0).rstrip('.,;:!?')

@@ -215,6 +215,17 @@ class FormCheckTests(FdbCase):
         result = replies.read_reply(self.state, request['ref'], 'Please submit your deletion request through our privacy portal: https://privacyportal.onetrust.com/webform/t/delete')
         self.assertEqual((result['kind'], request['state'], result['answer']['kind']), ('use_form', 'answered', 'use_form'))
 
+    def test_a_link_carrying_your_plus_from_address_is_never_kept(self):
+        """Review R11.4: a broker can make the link from the address the letter came from (you+privacy@), not only
+        from the one it was asked to reply to."""
+        request = self.sent_request()
+        broker = self.state['brokers'][request['broker']]
+        person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', 'Sampleville', 'CA', 'USA', 'california', plus_tag='privacy')
+        sender = person.for_broker(self.state['profile'], broker)['sender']
+        replies.read_reply(self.state, request['ref'], 'Please submit your deletion request through our privacy portal: https://broker1.example.com/request?email=' + urllib.parse.quote(sender))
+        self.assertEqual(request['state'], 'form')
+        self.assertNotIn('request?email=', request.get('form_url', ''), 'opening it would tell them their mail was read')
+
     def test_a_link_carrying_your_per_broker_address_is_never_kept(self):
         request = self.sent_request()
         broker = self.state['brokers'][request['broker']]

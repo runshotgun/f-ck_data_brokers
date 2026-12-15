@@ -329,8 +329,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         # request when no upstream rule does (mail from a contractor's domain), and read_message only lists such mail.
         # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
-        words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
-        tagged = [r for r, request in sent.items() if person.broker_tag(profile, state['brokers'][request['broker']]) in words - {profile.get('plus_tag')}]
+        words = plus_words({profile['email'].lower()}, recipients) - {profile.get('plus_tag')} if profile.get('plus_tag') else set()
+        tagged = [r for r, request in sent.items() if person.broker_tag(profile, state['brokers'][request['broker']]) in words] if words else []  # most mail has no plus word
         tagged = [r for r in tagged if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]  # nothing that came first answers it
         if len({sent[r]['broker'] for r in tagged}) > 1:  # two brokers whose names give the same word: the upstream rules decide
             tagged = []
