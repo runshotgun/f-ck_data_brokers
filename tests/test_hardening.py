@@ -246,7 +246,8 @@ class HardeningTests(FdbCase):
         receipt = 'Thank you for contacting us. We have received your privacy request. Your ticket number is QSS8RCWHJX.'
         found = self.read(request, 'domain', mail('privacy@' + domain, 'Privacy request received', receipt))
         self.assertEqual((found['kind'], self.state['requests'][request['ref']]['state']), ('received', 'acknowledged'))
-        self.assertEqual(found.get('their_ref'), 'QSS8RCWHJX')
+        self.assertNotIn('their_ref', request, 'a number in mail that does not name the request is shown, not kept')
+        self.assertIn('list --theirs ' + request['ref'] + ' QSS8RCWHJX', found['meaning'])
         self.assertIn('does not name your request', found['meaning'])
         for body in ('Your information has been deleted.', 'Please send a copy of your passport.', 'Use our privacy portal to submit a request.'):
             found = self.read(request, 'domain', mail('privacy@' + domain, 'Your account', body))
@@ -269,6 +270,18 @@ class HardeningTests(FdbCase):
             domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
             found = self.read(request, 'domain', mail('privacy@' + domain, 'Update', body))
             self.assertEqual((found['kind'], request['state']), ('received', 'acknowledged'), body)
+
+    def test_a_notice_that_only_mentions_privacy_sets_no_more_than_the_received_label(self):
+        # No word list tells every receipt from every other notice. Mail that does not name the request may set only the
+        # label "they said received", which no deadline or follow-up reads, and keeps nothing a later letter would quote.
+        request = self.sent_request()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        before = {key: value for key, value in request.items() if key not in ('state', 'log')}
+        body = 'Your payment is pending. Ticket PAY-4471. For a privacy request, email our privacy team.'
+        found = self.read(request, 'domain', mail('billing@' + domain, 'Your account', body))
+        self.assertEqual((found['kind'], found['answer'], request['state']), ('received', None, 'acknowledged'))
+        self.assertEqual({key: value for key, value in request.items() if key not in ('state', 'log')}, before)
+        self.assertNotIn('their_ref', request)
 
     def test_mail_your_provider_says_is_not_from_the_broker_changes_nothing(self):
         request = self.sent_request()
