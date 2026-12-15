@@ -100,7 +100,12 @@ def form_link(text, broker, profile, ref=''):
     best, score = '', -1
     for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
         url = found.group(0).rstrip('.,;:!?')
-        plain = urllib.parse.unquote(url).lower()
+        plain = url
+        for _ in range(5):  # a return link inside the link is encoded once more for each level; read the innermost one
+            plain, last = urllib.parse.unquote(plain), plain
+            if plain == last:
+                break
+        plain = plain.lower()
         if not form_host_allowed(url, broker) or yours.search(plain) or (ref and ref.lower() in plain):
             continue
         before = text[max(0, found.start() - 120):found.start()].lower()

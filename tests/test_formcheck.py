@@ -237,6 +237,12 @@ class FormCheckTests(FdbCase):
             with self.subTest(address):
                 link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
                 self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, mine), '')
+        # Review R13.1: a sign-in link whose return link carries the address, so the address is encoded twice.
+        inner = 'https://broker1.example.com/form?email=' + urllib.parse.quote('avery+privacy@example.com')
+        nested = 'https://broker1.example.com/login?returnTo=' + urllib.parse.quote(inner, safe='')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested, broker, mine), '')
+        nested_ref = 'https://broker1.example.com/login?returnTo=' + urllib.parse.quote(urllib.parse.quote('/form/req-1a2b3c4d', safe=''), safe='')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + nested_ref, broker, mine, 'req-1a2b3c4d'), '')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/r?e=zavery%40example.net', broker, mine),
                          'https://broker1.example.com/r?e=zavery%40example.net', 'another domain is not yours')
