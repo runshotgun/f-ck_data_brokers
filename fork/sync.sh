@@ -2,7 +2,8 @@
 # Brings this fork level with upstream: merges upstream main into the fork's main, runs the tests, and pushes only
 # when the merge is clean and the tests pass. A conflict stops and names the files, so a person resolves it; nothing
 # is guessed. A merge, not a rebase: every commit an installed copy or a Docker image pins stays on main.
-# Usage: fork/sync.sh [--no-push]
+# It starts from the fork's main on GitHub only, so it never pushes a local commit that skipped a pull request.
+# Usage: fork/sync.sh [--no-push]   (--no-push: a dry run; it merges and tests, then undoes the merge)
 set -eu
 UPSTREAM_URL=https://github.com/gary23w/f-ck_data_brokers.git
 cd "$(git rev-parse --show-toplevel)"
@@ -15,6 +16,12 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "Commit or
 git fetch --quiet origin main
 git fetch --quiet upstream main
 git merge --ff-only --quiet origin/main  # level with the fork on GitHub first
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+  echo "Local main has commits that are not on the fork's main on GitHub:" >&2
+  git log --oneline origin/main..HEAD >&2
+  echo "A fix goes in through a pull request. To drop them: git reset --hard origin/main" >&2
+  exit 1
+fi
 before=$(git rev-parse HEAD)
 if git merge-base --is-ancestor upstream/main HEAD; then
   echo "Already level with upstream $(git rev-parse --short upstream/main)."
@@ -33,7 +40,12 @@ if ! python3 -m unittest -q; then
   echo "The tests fail after the merge, so nothing was pushed. To drop the merge: git reset --hard $before" >&2
   exit 3
 fi
-if [ "${1:-}" != "--no-push" ]; then git push --quiet origin main; fi
+if [ "${1:-}" = "--no-push" ]; then
+  git reset --quiet --hard "$before"  # a dry run: the merge is clean and passes; main stays level with GitHub
+  echo "Dry run: the merge is clean and the tests pass. Nothing was pushed, and the merge was undone."
+  exit 0
+fi
+git push --quiet origin main
 
 echo "Fork main: $(git rev-parse HEAD)"
 echo "Fork commits on top of upstream:"
