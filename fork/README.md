@@ -26,7 +26,7 @@ It starts from the fork's `main` on GitHub. It stops with a message and changes 
 - the merge has a conflict (exit 2): it names the files, so you resolve it by hand on a branch;
 - the tests fail after the merge (exit 3): fix them on a branch.
 
-Each stop, and the dry run, puts local `main` back where it started.
+Each stop, and the dry run, puts local `main` back at the fork's `main` on GitHub (the sync first moves it there).
 
 It prints the upstream code changes since the last sync (the broker lists left out). Read them before you install the new version.
 
