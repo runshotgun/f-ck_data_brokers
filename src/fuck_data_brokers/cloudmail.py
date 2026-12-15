@@ -64,13 +64,14 @@ class Graph:
     def messages(self, since):
         date = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(max(0, since)))
         path = self.inbox + '?' + urlencode({'$select': 'id,subject,from,internetMessageId,receivedDateTime,internetMessageHeaders',
-                                             '$filter': 'receivedDateTime ge ' + date, '$top': 100}, quote_via=quote)
+                                             '$filter': 'receivedDateTime ge ' + date, '$top': 25}, quote_via=quote)
         visited = set()
         while path:
             if path in visited:
                 raise errors.Oops('Microsoft Graph repeated a page of mail.')
             visited.add(path)
-            # A page holds all the header lines of up to 100 mails (Received, DKIM, ARC): often more than 1 MiB.
+            # A page holds all the header lines of up to 25 mails (Received, DKIM, ARC), which can pass 1 MiB. Exchange Online
+            # allows 256 KB of headers a mail, so 25 stay below the 16 MiB limit with the JSON around them.
             page = mailapi.request(self.host, path, self.headers, limit=16 * 1024 * 1024)
             if not isinstance(page.get('value'), list):
                 raise errors.Oops('Microsoft Graph returned no message list.')
