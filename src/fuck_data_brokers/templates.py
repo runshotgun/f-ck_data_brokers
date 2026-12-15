@@ -6,7 +6,16 @@ from . import clock, errors, laws, person
 def details(profile):
     location = where(profile)
     emails = person.lookup_emails(profile)
-    return ['  Full legal name: ' + profile['name'], '  Email address: ' + emails[0]] + ['  Other email address: ' + address for address in emails[1:]] + ['  Location (no street address): ' + location] * bool(location)
+    return ['  Full legal name: ' + profile['name']] + ['  Other name: ' + n for n in person.other_names(profile)] + ['  Email address: ' + emails[0]] + ['  Other email address: ' + address for address in emails[1:]] + ['  Location (no street address): ' + location] * bool(location)
+
+
+def known_as(profile):
+    """The legal name, then the other names brokers may hold: "A, also known as B and C". A broker that files you under a
+    name without accents, or a former name, must see it in the letter to find you."""
+    names = person.other_names(profile)
+    if not names:
+        return profile['name']
+    return profile['name'] + ', also known as ' + (names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1])
 
 
 def where(profile):
@@ -23,7 +32,7 @@ def first_letter(profile, broker, law, ref, everything=None):
     subject = (broker.get('request_subject') or laws.LAW_NAME[law] + ' from ' + profile['name']) + ' [' + ref + ']'
     body = '\n\n'.join([
         'To the privacy contact at ' + broker['name'] + ',',
-        'I am ' + profile['name'] + '. This is my own request about my own personal information.',
+        'I am ' + known_as(profile) + '. This is my own request about my own personal information.',
         laws.request_text(law),
         BROKER_ASK if everything is None else APP_ALL if everything else APP_KEEP,
         'Details, provided only so that you can locate my records:\n' + '\n'.join(details(profile)),
@@ -99,7 +108,7 @@ def form_text(profile, law, ref, key=''):
         return ('Use the section “Registerutdrag och DM-spärr” for marketing suppression. '
                 'The operator asks for Swedish identity details. Review its contact options yourself '
                 'and keep your personal identity number out of this tool.')
-    return laws.request_text(law) + ' Please locate only records matching me; do not affect people who share my name. Reference ' + ref + '. ' + profile['name']
+    return laws.request_text(law) + ' Please locate only records matching me; do not affect people who share my name. Reference ' + ref + '. ' + known_as(profile)
 
 
 ID_WALL = 'Your web form will not accept this request without a government identity document, which I do not agree to provide. This letter is my request, made in writing to the address you publish for privacy matters.'

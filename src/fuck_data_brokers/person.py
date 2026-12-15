@@ -5,22 +5,33 @@ import re
 from . import errors, laws
 
 
-def set_profile(state, name, email, city, region, country, place, email2='', reply_only=False, alias_domain=''):
-    """reply_only: `email` is a mailbox made only for these requests, so no broker can hold it. Letters then give
+def set_profile(state, name, email, city, region, country, place, email2='', reply_only=False, alias_domain='', other_names=''):
+    """other_names: other names brokers may file you under (a name without accents, a former name), separated by commas.
+    reply_only: `email` is a mailbox made only for these requests, so no broker can hold it. Letters then give
     brokers only the addresses in `email2` to find you by, and ask them not to add the new address to your records.
     alias_domain: your own catch-all domain; each broker is then written from an address of its own there."""
     name = ' '.join(name.split()) if isinstance(name, str) else ''
     email, reply_only, alias_domain = str(email).strip(), reply_only is True, str(alias_domain or '').strip().lower().lstrip('@')
     others = [address.strip() for address in str(email2 or '').split(',') if address.strip()]  # brokers may hold several
     email2 = ', '.join(others)
+    names = [' '.join(n.split()) for n in str(other_names or '').split(',') if n.strip()]
+    names = [n for i, n in enumerate(names) if n.casefold() not in [m.casefold() for m in names[:i]]]  # once each
+    other_names = ', '.join(names)
     checks = [(any(c.isalpha() for c in name), 'Enter your full legal name as you use it.'), (all(re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', address) for address in [email] + others), 'That does not look like an email address.'),
-              (email.lower() not in (address.lower() for address in others), 'The other email has to be different from the first one.'), (place in laws.PLACES, 'Where you live must be one of: ' + ', '.join(laws.PLACES)),
+              (email.lower() not in (address.lower() for address in others), 'The other email has to be different from the first one.'),
+              (all(any(c.isalpha() for c in n) for n in names), 'Each other name needs letters, such as a name without accents or a former name.'),
+              (name.casefold() not in (n.casefold() for n in names), 'An other name has to be different from your full legal name.'), (place in laws.PLACES, 'Where you live must be one of: ' + ', '.join(laws.PLACES)),
               (email2 or not reply_only, 'An address used only for privacy requests needs the address brokers know as the other email, so they can find you.'),
               (not alias_domain or re.fullmatch(r'([a-z0-9-]+\.)+[a-z]{2,}', alias_domain), 'That does not look like a domain, such as optout.example.com.')]
     if not all(fine for fine, _ in checks):
         raise errors.Oops(next(why for fine, why in checks if not fine))
-    state['profile'] = {'name': name, 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}
+    state['profile'] = {'name': name, **({'other_names': other_names} if other_names else {}), 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}
     return state['profile']
+
+
+def other_names(profile):
+    """The other names a broker may hold you under, in the order you gave them."""
+    return [n.strip() for n in str(profile.get('other_names') or '').split(',') if n.strip()]
 
 
 def own_emails(profile):

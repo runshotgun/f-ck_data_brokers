@@ -105,7 +105,7 @@ class ReplyOnlyTests(FdbCase):
 
     def test_a_no_kept_with_enter_when_setup_asks_again_stays_no(self):
         # The name is missing, so setup asks again; Enter keeps every earlier answer, the "n" included.
-        answers = iter(['', NEW, KNOWN, 'n', '', '', '', '', '1', 'Avery Exampleton', '', '', '', '', '', '', '', ''])
+        answers = iter(['', '', NEW, KNOWN, 'n', '', '', '', '', '1', 'Avery Exampleton', '', '', '', '', '', '', '', '', ''])
         with mock.patch('builtins.input', lambda prompt='': next(answers)), contextlib.redirect_stdout(io.StringIO()) as shown:
             commands.do_setup(self.state)
         self.assertEqual(self.state['profile']['name'], 'Avery Exampleton')
@@ -113,13 +113,13 @@ class ReplyOnlyTests(FdbCase):
         self.assertIn('both email addresses', shown.getvalue())
         # And a "y" kept the same way stays yes; setup run again later shows it as the default.
         self.state['profile'] = None
-        answers = iter(['', NEW, KNOWN, 'y', '', '', '', '', '1', 'Avery Exampleton', '', '', '', '', '', '', '', ''])
+        answers = iter(['', '', NEW, KNOWN, 'y', '', '', '', '', '1', 'Avery Exampleton', '', '', '', '', '', '', '', '', ''])
         with mock.patch('builtins.input', lambda prompt='': next(answers)), contextlib.redirect_stdout(io.StringIO()) as shown:
             commands.do_setup(self.state)
         self.assertTrue(self.state['profile']['reply_only'])
         self.assertIn('Letters give brokers only ' + KNOWN, shown.getvalue())
         asked = []
-        answers = iter([''] * 9)
+        answers = iter([''] * 10)
         with mock.patch('builtins.input', lambda prompt='': asked.append(prompt) or next(answers)), contextlib.redirect_stdout(io.StringIO()):
             commands.do_setup(self.state)
         self.assertTrue(any('(y/n) [y]' in prompt for prompt in asked))
@@ -127,18 +127,18 @@ class ReplyOnlyTests(FdbCase):
 
     def test_setup_asks_about_it_only_when_there_is_a_second_address_and_insists_on_y_or_n(self):
         asked = []
-        answers = iter(['Avery Exampleton', NEW, '', '', '', '', '', '1'])
+        answers = iter(['Avery Exampleton', '', NEW, '', '', '', '', '', '1'])
         with mock.patch('builtins.input', lambda prompt='': asked.append(prompt) or next(answers)), contextlib.redirect_stdout(io.StringIO()):
             commands.do_setup(self.state)
         self.assertFalse(any('(y/n)' in prompt for prompt in asked))
         self.assertNotIn('reply_only', self.state['profile'])
-        answers = iter(['', '', KNOWN, 'maybe', 'yes', '', '', '', '', ''])
+        answers = iter(['', '', '', KNOWN, 'maybe', 'yes', '', '', '', '', ''])
         with mock.patch('builtins.input', lambda prompt='': next(answers)), contextlib.redirect_stdout(io.StringIO()) as shown:
             commands.do_setup(self.state)
         self.assertIn('Answer y or n.', shown.getvalue())
         self.assertTrue(self.state['profile']['reply_only'])
         # /back from the field after it skips over it when there is no second address.
-        answers = iter(['', '', '-', '/back', '/back', '', '', '', '', '', '', ''])
+        answers = iter(['', '', '', '-', '/back', '/back', '', '', '', '', '', '', ''])
         with mock.patch('builtins.input', lambda prompt='': next(answers)), contextlib.redirect_stdout(io.StringIO()):
             commands.do_setup(self.state)
         self.assertNotIn('reply_only', self.state['profile'])
