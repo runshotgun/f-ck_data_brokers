@@ -30,7 +30,11 @@ def set_profile(state, name, email, city, region, country, place, email2='', rep
               (not plus_tag or '+' not in email.split('@')[0], 'Give your address without a plus part; the tool adds one for each broker.'),
               (not plus_tag or len(email.split('@')[0].encode('utf-8')) + 1 + len(plus_tag) <= 64, 'Your address with the plus word is longer than mail servers take; use a shorter word.'),
               (not (plus_tag and alias_domain), 'Use either your own catch-all domain or a plus word, not both.'),
-              (not (plus_tag and state.get('simplelogin')), 'SimpleLogin sends your letters; turn it off (setup --simplelogin off) before you set a plus word.')]
+              (not (plus_tag and state.get('simplelogin')), 'SimpleLogin sends your letters; turn it off (setup --simplelogin off) before you set a plus word.'),
+              # A new plus word that is a broker's own word would ask that broker to reply to the From address. Checked only
+              # when the word changes, so a broker added to the list later never stops you from saving your other details.
+              (not plus_tag or plus_tag == (state.get('profile') or {}).get('plus_tag') or plus_tag not in {broker_tag({'email': email}, b) for b in state.get('brokers', {}).values()},
+               'The plus word is also the name of a broker on your list; use another word, such as privacy.')]
     if not all(fine for fine, _ in checks):
         raise errors.Oops(next(why for fine, why in checks if not fine))
     state['profile'] = {'name': name, **({'other_names': other_names} if other_names else {}), 'email': email, **({'email2': email2} if email2 else {}), **({'alias_domain': alias_domain} if alias_domain else {}), **({'plus_tag': plus_tag} if plus_tag else {}), 'city': ' '.join(str(city).split()), 'region': ' '.join(str(region).split()), 'country': ' '.join(str(country).split()), 'place': place, **({'reply_only': True} if reply_only else {})}
@@ -57,11 +61,10 @@ def broker_words(broker):
 
 def broker_tag(profile, broker):
     """The plus word that names a broker in your address: its name words, cut so the local part stays within the
-    64 octets SMTP allows (RFC 5321 4.5.3.1.1). Sending and matching both use it, so they always agree. The sending word
-    is on every letter, so a broker whose name gives that word gets "reply-" in front of it: its replies still name it."""
+    64 octets SMTP allows (RFC 5321 4.5.3.1.1). Sending and matching both use it, so they always agree. It depends on
+    the address and the broker's name only, so a letter that went out keeps naming its broker when the plus word changes."""
     room = 64 - len(profile['email'].rsplit('@', 1)[0].encode('utf-8')) - 1
-    word = broker_words(broker)[:room].strip('-') or 'broker'
-    return word if word != profile.get('plus_tag') else ('reply-' + word)[:room].strip('-')
+    return broker_words(broker)[:room].strip('-') or 'broker'
 
 
 def unplussed(address):

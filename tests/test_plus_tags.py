@@ -194,17 +194,23 @@ class PlusTagTests(FdbCase):
         self.assertEqual([(item['ref'], item['kind']) for item in found], [(first['ref'], 'unconfirmed')])
         self.assertEqual(first['state'], 'sent')
 
-    def test_a_broker_whose_name_is_the_plus_word_still_gets_its_own_reply_address(self):
+    def test_a_plus_word_that_is_a_brokers_word_is_refused_and_tags_never_follow_the_plus_word(self):
         self.person()
-        broker = {'name': 'Spokeo'}
-        self.state['profile']['plus_tag'] = 'spokeo'
-        self.assertEqual(person.sending(person.for_broker(self.state['profile'], broker)), ('avery+spokeo@example.com', 'avery+reply-spokeo@example.com'))
+        broker = next(iter(self.state['brokers'].values()))
+        word = person.broker_tag(self.state['profile'], broker)
         storage.save(self.state)
         with contextlib.redirect_stdout(io.StringIO()) as shown, contextlib.redirect_stderr(shown):
-            code = cli.main(['setup', '--plus', 'spokeo'])
-        self.assertEqual(code, 0, shown.getvalue())
-        self.assertNotIn('Plus addressing is off', shown.getvalue())
-        self.assertIn('avery+reply-spokeo@example.com', shown.getvalue())
+            code = cli.main(['setup', '--plus', word])
+        self.assertNotEqual(code, 0, shown.getvalue())
+        self.assertIn('also the name of a broker', shown.getvalue())
+        self.assertNotIn('plus_tag', storage.load()['profile'])
+        tags = {person.broker_tag(dict(self.state['profile'], plus_tag=w), broker) for w in ('privacy', 'removal', word)}
+        self.assertEqual(tags, {word}, 'a letter that went out keeps naming its broker')
+        self.state['profile']['plus_tag'] = word  # a broker added after the word was set: no Reply-To, and Microsoft still sends from the mailbox
+        self.assertEqual(person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', '', '', '', self.state['profile']['place'], plus_tag=word)['plus_tag'], word)
+        from fuck_data_brokers import outbound
+        item = {'to': 'privacy@acme.example', 'subject': 'Request', 'body': 'Text', 'sender': 'avery+' + word + '@example.com', 'reply_to': ''}
+        self.assertEqual(outbound.ready_message({'email': 'avery@example.com'}, item, host='graph.microsoft.com')['From'], 'avery@example.com')
 
     def test_two_brokers_with_the_same_plus_word_leave_the_mail_to_the_upstream_rules(self):
         self.person()
