@@ -250,3 +250,47 @@ class ArchiveTests(FdbCase):
         with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes'}):
             self.assertEqual(len(inbound.inbox(self.state, 'app-password-for-test', Mailbox)), 2)
         self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '103'])
+
+    def test_mail_read_in_this_run_is_not_taken_for_mail_read_before(self):
+        # R4.1: a reply in one folder and other mail with the same Message-ID in the next. Only the reply is listed, so
+        # only it leaves the inbox: "read before" means read by an earlier run.
+        request, messages = self.mailbox()
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        twin = self.raw_mail('Billing <billing@' + domain + '>', 'Your receipt', 'Thanks for your order.', '<acted@example.com>')  # listed if read alone
+        folders = {'Brokers': {b'1': messages[b'1']}, 'INBOX': {b'2': twin}}
+        self.state['read'] = []
+        Mailbox, calls = self.gmail(None, folders=folders)
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes', 'FDB_IMAP_FOLDERS': 'Brokers,INBOX'}):
+            self.assertEqual(len(inbound.inbox(self.state, 'app-password-for-test', Mailbox)), 1)
+        self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'])
+
+    def test_an_earlier_listed_mail_without_a_message_id_leaves_the_inbox(self):
+        # R4.2: such mail is kept as read under a hash of what it says; the earlier-mail pass finds it by the same ID.
+        request = self.sent_request('california')
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        messages = {b'1': self.raw_mail('Privacy <privacy@' + domain + '>', 'Re: ' + request['subject'], 'Your information has been deleted.')}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com'}):
+            os.environ.pop('FDB_IMAP_ARCHIVE', None)
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(len(inbound.inbox(self.state, 'app-password-for-test', Mailbox)), 1, 'listed')
+            os.environ['FDB_IMAP_ARCHIVE'] = 'yes'
+            Mailbox, calls = self.gmail(messages)
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'not listed again')
+        self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'])
+
+    def test_a_folder_name_fixed_later_still_gets_the_earlier_mail_pass(self):
+        # R4.3: the first run with archiving names a folder the mailbox does not have; the pass waits for a run that reads all.
+        request, messages = self.mailbox()
+
+        class Typo(self.gmail(messages)[0]):
+            def select(self, folder, readonly=False):
+                return ('NO', [b'']) if folder == 'INOBX' else super().select(folder, readonly)
+
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes', 'FDB_IMAP_FOLDERS': 'INOBX'}):
+            inbound.inbox(self.state, 'app-password-for-test', Typo)
+            self.assertFalse(self.state['archived_earlier'])
+            os.environ['FDB_IMAP_FOLDERS'] = 'INBOX'
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '102', '104'])
+        self.assertTrue(self.state['archived_earlier'])
