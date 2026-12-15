@@ -7,7 +7,7 @@ import re
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-from . import errors, gmail, mailapi, mailsettings, person, prompts, vault
+from . import errors, gmail, mailapi, mailsettings, prompts, vault
 
 
 def form(host, path, fields):
@@ -56,10 +56,6 @@ class Graph:
         self.address = me.get('mail') or me.get('userPrincipalName')
 
     def send(self, message):
-        # Exchange Online takes mail at a plus address but never sends from one: the letter goes from the mailbox itself,
-        # and its Reply-To still names the broker's own address.
-        if message['From'] and str(message['From']).lower() != str(self.address).lower() and person.unplussed(message['From']) == str(self.address).lower():
-            message.replace_header('From', self.address)
         data = base64.b64encode(message.as_bytes(policy=message.policy.clone(linesep='\r\n')))  # the message's own folding, as SMTP sends it
         mailapi.request(self.host, '/v1.0/me/sendMail', {**self.headers, 'Content-Type': 'text/plain'},
                         data, expect=(202,), raw=True)

@@ -147,27 +147,6 @@ def fails_sender_checks(message):
     return bool(re.search(r'\bdmarc=fail\b', top) or re.search(r'\bspf=(?:fail|softfail)\b', top) and not re.search(r'\bdkim=pass\b', top))
 
 
-STAMPS = {'gmail.com': 'google.com', 'googlemail.com': 'google.com'}  # the name a provider writes its checks under, when not its own
-
-
-def signed_by(message, profile, home):
-    """Whether your mail provider's own top Authentication-Results line says the mail is signed by the broker's domain:
-    DKIM passed for it, or DMARC passed with it as the From domain. SPF alone checks only the envelope. Over IMAP the
-    line counts only when it names your provider (RFC 8601 section 4.1): a server that writes none leaves the sender's
-    own line on top. Gmail and Microsoft's mail APIs always write theirs, and Microsoft's names no server."""
-    lines = message.get_all('Authentication-Results') or []
-    top = ' '.join(str(lines[0]).lower().split()) if lines else ''
-    own = provider_domains(profile)
-    server = top.split(';', 1)[0].split(' ')[0]
-    if mailsettings.load(profile).get('transport') not in cloudmail.PROVIDERS and not any(under(server, d) for d in own | {STAMPS[d] for d in own if d in STAMPS}):
-        return False
-    for part in top.split(';'):
-        found = re.match(r'\s*(?:dkim|dmarc)=pass\b.*?\bheader\.(?:d|i|from)=([^\s;]+)', part)
-        if found and under(found.group(1).rpartition('@')[2].rstrip('.'), home):
-            return True
-    return False
-
-
 def believed_bounce(profile, request, broker, sender, full, forged=False):
     """Whether a bounce can be acted on. Anyone can write "mailer-daemon" in front of their own domain, so that alone
     proves nothing. It is believed when it carries the ID one of the request's letters went out with, which only your
@@ -247,9 +226,11 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    if how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+    if how in ('domain', 'tag') and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
+        # A plus address only names the broker: the word is easy to guess, and the broker can write to it about an account.
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
-                'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
+                'meaning': ('Mail came to the address you gave ' + broker['name'] + ', from ' + (sender or 'an unknown address') if how == 'tag' else 'Mail came from ' + sender + ', the broker\'s own domain') +
+                           ', but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail that says it is from ' + (sender or 'an unknown address') + ' did not pass your mail provider\'s checks that it really comes from that domain, so I changed nothing. '
@@ -265,11 +246,6 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     # From the broker's own domain, or, where that domain is one anyone can sign up at, from the broker's own address only.
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
-    if how == 'tag' and theirs and not threaded and not signed_by(message, profile, home or addresses.plain_domain(sender)):
-        # The plus word is easy to guess and a From line easy to write, so a tag match needs the domain's own signature.
-        return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
-                'meaning': 'Mail to the address you gave ' + broker['name'] + ' says it is from ' + sender + ', but your mail provider did not find it signed by that domain, so I changed nothing. '
-                           'Read it yourself; if you are sure it is theirs, paste it with "reply".'}
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
         return replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
@@ -336,8 +312,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         ref = answered_ref(sent, thread)  # a reply whose subject they changed still names the letter it answers
         if ref:
             return ref, 'thread', None
-        # Sent to the address of its own that a letter asked the broker to reply to (you+spokeo@). The word is easy to
-        # guess, so the reply is acted on only from the broker's own domain or with the letter's ID (read_message).
+        # Sent to the address of its own that a letter asked the broker to reply to (you+spokeo@): that names the request,
+        # and read_message only lists such mail unless the upstream rules (reference, thread) let it act.
         # Only with a plus word set, and only on your first address: a plus address you used before for an account is not ours.
         # The sending word is shared by every letter, so it never names a broker; an open request goes before a closed one.
         words = plus_words({profile['email'].lower()}, recipients) if profile.get('plus_tag') else set()
@@ -349,8 +325,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
         if sender.split('@')[0] in DAEMONS:
             return None, 'bounce', refs[0] if len(refs) == 1 else None
-        if len(refs) == 1:  # sent to the address letters go from (you+privacy@), it answers a letter of that broker
-            return refs[0], 'tag' if profile.get('plus_tag') and profile['plus_tag'] in words else 'domain', None
+        if len(refs) == 1:
+            return refs[0], 'domain', None
 
     def consume(pick, raw):
         ref, how, fallback = pick

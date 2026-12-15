@@ -104,8 +104,23 @@ def draft_sending(path):
         return None
 
 
-def ready_message(profile, item, copy=False):
-    message = make_email({**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': item.get('sender')}, item['to'], item['subject'], item['body'])
+# Microsoft takes mail at a plus address but never sends from one, by Graph or by its SMTP servers (Exchange Online,
+# Outlook.com). One rule, by the host the letter goes through: there it goes from the mailbox itself, and its
+# Reply-To still names the broker's own address. Other providers send from a plus address they know ("send mail as").
+MAILBOX_ONLY = ('microsoft.com', 'office365.com', 'outlook.com')
+
+
+def from_line(profile, sender, host):
+    """The From address a letter can go out with through `host`."""
+    host = str(host or '').lower().rstrip('.')
+    if sender and person.unplussed(sender) == profile['email'].lower() and any(host == d or host.endswith('.' + d) for d in MAILBOX_ONLY):
+        return profile['email']
+    return sender
+
+
+def ready_message(profile, item, copy=False, host=''):
+    sender = from_line(profile, item.get('sender'), host)
+    message = make_email({**profile, 'email': item.get('reply_to') or item.get('sender') or profile['email'], 'sender': sender}, item['to'], item['subject'], item['body'])
     if copy and message['From'] != profile['email']:
         message['Bcc'] = profile['email']  # SMTP does not file a copy in Sent
     message['Date'] = email.utils.formatdate()
@@ -117,7 +132,7 @@ def api_send(client, profile, items, sent):
     for number, item in enumerate(items):
         if number:
             time.sleep(2)
-        message = ready_message(profile, item)
+        message = ready_message(profile, item, host=client.host)
         client.send(message)
         sent(dict(item, message_id=message['Message-ID']))
 
@@ -143,7 +158,7 @@ def smtp_send(profile, items, password=None, sent=lambda item, bounced=False: No
         for number, item in enumerate(items):
             if number:
                 time.sleep(2)  # no need to look like the spammers we are writing to
-            message = ready_message(profile, item, copy=True)
+            message = ready_message(profile, item, copy=True, host=host)
             try:
                 refused = server.send_message(message) or {}  # with a Bcc, a dead broker address no longer refuses the whole message
             except smtplib.SMTPRecipientsRefused as problem:
