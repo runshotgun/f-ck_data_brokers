@@ -33,7 +33,9 @@ if git merge-base --is-ancestor upstream/main HEAD; then
 fi
 
 echo "Upstream code changes since the last sync (the broker lists are left out; read these before you deploy):"
-git diff --stat "$before"...upstream/main -- . ':(exclude)src/fuck_data_brokers/data'
+# Only the lists are left out: data/learned.json holds reply rules, which change what the tool does with mail.
+git diff --stat "$before"...upstream/main -- . ':(exclude)src/fuck_data_brokers/data/brokers.json' \
+  ':(exclude)src/fuck_data_brokers/data/more_brokers.json' ':(exclude)src/fuck_data_brokers/data/platforms.json'
 if ! git merge --quiet --no-edit -m "Merge upstream main $(git rev-parse --short upstream/main)" upstream/main; then
   echo "CONFLICT in these files. The merge was undone; resolve it by hand:" >&2
   git diff --name-only --diff-filter=U >&2
