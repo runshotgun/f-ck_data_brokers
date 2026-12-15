@@ -226,6 +226,21 @@ class FormCheckTests(FdbCase):
         self.assertEqual(request['state'], 'form')
         self.assertNotIn('request?email=', request.get('form_url', ''), 'opening it would tell them their mail was read')
 
+    def test_a_link_carrying_your_mailbox_in_any_plus_form_is_never_kept(self):
+        """Review R12.1: a letter went from an earlier plus word, or Microsoft sent it from the bare mailbox while the
+        profile keeps that mailbox for replies only. A link built from either address is yours alone too."""
+        broker = self.form_broker()
+        person.set_profile(self.state, 'Avery Exampleton', 'avery@example.com', 'Sampleville', 'CA', 'USA', 'california',
+                           email2='avery.known@example.org', reply_only=True, plus_tag='newword')
+        mine = person.for_broker(self.state['profile'], broker)
+        for address in ('avery+privacy@example.com', 'avery@example.com', 'Avery+Old.Word@Example.com'):
+            with self.subTest(address):
+                link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
+                self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, mine), '')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
+        self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/r?e=zavery%40example.net', broker, mine),
+                         'https://broker1.example.com/r?e=zavery%40example.net', 'another domain is not yours')
+
     def test_a_link_carrying_your_per_broker_address_is_never_kept(self):
         request = self.sent_request()
         broker = self.state['brokers'][request['broker']]

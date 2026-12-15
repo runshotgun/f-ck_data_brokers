@@ -93,12 +93,15 @@ def form_link(text, broker, profile, ref=''):
     """The form a reply sends you to, if it names one we may read. A link carrying your email address or the request's
     reference was made for you alone, so it is never kept: following it would tell them you read their mail."""
     text = html.unescape(str(text))
-    # 'sender' is the From of a plus-address letter (you+privacy@): a link a broker makes from it is yours alone too.
-    mine = [v.strip().lower() for v in ','.join(filter(None, (profile.get('email'), profile.get('email2'), profile.get('sender'), ref))).split(',') if v.strip()]
+    # Each address of yours counts in any plus form: the From (you+privacy@), a plus word you used before, and the bare
+    # mailbox that Microsoft sends from ('mailbox'). A broker can build the link from any address one of its letters showed.
+    mine = {v.strip().lower() for v in ','.join(filter(None, (profile.get(k) for k in ('email', 'email2', 'sender', 'mailbox')))).split(',') if '@' in v}
+    yours = re.compile('|'.join(re.escape(v.rsplit('@', 1)[0].split('+', 1)[0]) + r'(?:\+[^@\s]*)?@' + re.escape(v.rsplit('@', 1)[1]) for v in sorted(mine)) or r'(?!)')
     best, score = '', -1
     for found in re.finditer(r'https://[^\s"<>\'\])]+', text):
         url = found.group(0).rstrip('.,;:!?')
-        if not form_host_allowed(url, broker) or any(v in urllib.parse.unquote(url).lower() for v in mine):
+        plain = urllib.parse.unquote(url).lower()
+        if not form_host_allowed(url, broker) or yours.search(plain) or (ref and ref.lower() in plain):
             continue
         before = text[max(0, found.start() - 120):found.start()].lower()
         points = 3 * bool(re.search(r'delet|eras', before)) + bool(re.search(r'form|portal|request|privacy', before + url.lower())) - bool(re.search(r'opt.?out|unsubscribe', before))
