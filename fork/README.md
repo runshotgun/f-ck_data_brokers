@@ -1,0 +1,35 @@
+# This fork
+
+A fork of [gary23w/f-ck_data_brokers](https://github.com/gary23w/f-ck_data_brokers) with a few fixes on top. It follows upstream: upstream's commits (most of them are broker list updates) are merged in, and the fixes stay as their own commits.
+
+## The fixes
+
+| Fix | What it changes |
+|---|---|
+| Threaded replies | A reply whose In-Reply-To or References names a letter's Message-ID is that letter's reply, from any domain (a broker can forward the letter to a contractor). The header pass reads those lines too, so a reply with a new subject is found. |
+| Domain receipts | A "we received your request" from the broker's own domain that does not name the request is recorded (acknowledged). Any other such mail is still left for you to read. |
+| Other names | An optional "other names" profile field: letters say "I am A, also known as B" and list each name; the forms page has a button for each. |
+| Subject folding | No double space in a subject with accents on Python 3.8 to 3.12. |
+
+List them at any time with `git log --oneline --no-merges upstream/main..main`.
+
+## Bring the fork level with upstream
+
+```
+fork/sync.sh            # merge upstream main, run the tests, push
+fork/sync.sh --no-push  # the same, without the push
+```
+
+It stops with a message and changes nothing on GitHub when:
+
+- the merge has a conflict (exit 2): it names the files and undoes the merge, so you resolve it by hand;
+- the tests fail after the merge (exit 3): nothing is pushed.
+
+It prints the upstream code changes since the last sync (the broker lists left out). Read them before you install the new version.
+
+## Rules
+
+- A fix goes in through a pull request into `main`, one commit for each fix. Merge it with a merge commit, so the fixes stay separate.
+- A sync pushes its merge to `main` directly; it adds no change of its own.
+- Never rebase or force-push `main`: installed copies pin its commits.
+- GitHub Actions stay off in this fork: upstream's publish and list jobs need upstream's secrets. Run the tests locally (`python3 -m unittest`).
