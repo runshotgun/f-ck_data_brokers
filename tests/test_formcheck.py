@@ -255,6 +255,12 @@ class FormCheckTests(FdbCase):
         for address in ("avery.o'connor@example.com", "avery.o'connor+x@example.com"):
             link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address)
             self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
+        # Review R17.2: encodeURIComponent leaves the apostrophe as it is, and the link must not be cut there.
+        for address in ("avery.o'connor@example.com", "avery.o'connor+privacy@example.com"):
+            link = 'https://broker1.example.com/request?email=' + urllib.parse.quote(address, safe="'")
+            self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + link, broker, irish), '', address)
+        quoted = "Please use our privacy portal: 'https://broker1.example.com/request'."
+        self.assertEqual(formcheck.form_link(quoted, broker, irish), 'https://broker1.example.com/request', 'a closing quote is not part of the link')
         public = 'https://broker1.example.com/request?source=avery+portal&help=helpdesk%40gmail.com'
         self.assertEqual(formcheck.form_link('Please use our privacy portal: ' + public, broker, gmail), public)
         self.assertEqual(formcheck.form_link('Please use our privacy portal: https://broker1.example.com/request', broker, mine), 'https://broker1.example.com/request')
