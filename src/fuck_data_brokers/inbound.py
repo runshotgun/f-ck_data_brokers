@@ -1,4 +1,5 @@
-"""Reading replies straight from your own mailbox, read-only, with the same app password as sending."""
+"""Reading replies straight from your own mailbox, with the same app password as sending. It only reads, unless
+FDB_IMAP_ARCHIVE takes the mail it read out of a Gmail inbox."""
 
 import base64
 import email
@@ -13,7 +14,7 @@ import socket
 import ssl
 import time
 
-from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies
+from . import addresses, clock, cloudmail, errors, mailapi, mailsettings, outbound, person, replies, storage
 
 
 reading_server = mailsettings.reading_server
@@ -193,8 +194,9 @@ def yours(profile, mine, sender):
     return sender in mine or person.mailbox_key(sender) in {person.mailbox_key(address) for address in mine} or bool(profile.get('alias_domain')) and sender.endswith('@' + profile['alias_domain'])
 
 
-def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None):
-    """What one downloaded message means for your requests: an item to list, or None for mail that is not about them."""
+def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None, look=False):
+    """What one downloaded message means for your requests: an item to list, or None for mail that is not about them.
+    look=True only says whether it would be listed: no reply is recorded, so mail read before can be looked at again."""
     message = email.message_from_bytes(raw, policy=email.policy.default)
     sender, part = addresses.sender(message['From']), message.get_body(('plain', 'html'))
     body = part.get_content() if part else ''
@@ -255,7 +257,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
     if bounce or threaded or addresses.plain_domain(sender) and theirs:
-        return replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
+        return {'ref': ref} if look else replies.read_reply(state, ref, text, proves_sent=False)  # mail from before a redraft in this run is about the old letter
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
 
 
@@ -264,8 +266,9 @@ ARCHIVE_GMAIL_ONLY = 'FDB_IMAP_ARCHIVE is set, but archiving works only with Gma
 
 
 def archiving():
-    """FDB_IMAP_ARCHIVE=yes takes each mail the inbox lists out of the Gmail inbox, once it is read. Off by default:
-    the inbox step then only looks, as upstream does."""
+    """FDB_IMAP_ARCHIVE=yes takes each mail the inbox lists out of the Gmail inbox, once what was read is saved; on the
+    first such run, also each mail an earlier run read that it would list now. Off by default: the inbox step then only
+    looks, as upstream does."""
     return os.environ.get('FDB_IMAP_ARCHIVE', '').strip().lower() in ('1', 'yes', 'true', 'on')
 
 
@@ -307,7 +310,7 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
     own mail domain and names the request, answers in the thread of the letter (In-Reply-To, References), or is a bounce
     that names the address the letter goes to now and says the letter failed. Mail from the broker's domain that does not
     name the request, such as a receipt from a company you are also a customer of, is listed for you to read and changes
-    nothing. With FDB_IMAP_ARCHIVE (Gmail only), each mail it lists leaves the inbox and stays in All Mail."""
+    nothing. With FDB_IMAP_ARCHIVE (Gmail only), each mail it lists leaves the inbox and stays in All Mail (archiving())."""
     profile, out, seen = person.need_profile(state), [], set(state.get('read', []))
     mine = {address.lower() for address in person.own_emails(profile)}
     sent = {ref: r for ref, r in state['requests'].items() if r['sent_at'] and r['state'] != 'draft'}
@@ -360,6 +363,12 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
             state.setdefault('unshown', []).append(found)
         return found
 
+    def listable(pick, raw):  # whether mail read before would be listed if read now; nothing is recorded
+        try:
+            return bool(read_message(state, profile, sent, mine, set(), *pick[:2], raw, pick[2], look=True))
+        except Exception as problem:
+            return bool(unreadable(state, sent, set(), pick[0], raw, problem))
+
     first = min((r['sent_at'] for r in sent.values()), default=0)
     settings = mailsettings.load(profile)
     try:
@@ -381,13 +390,18 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         options = mailsettings.endpoint(profile, 'IMAP')
         password = password or mailsettings.password(profile, 'IMAP', options)
         archive = archiving()
+        # One owner for archiving: the Message-IDs in state['archive'] wait to leave the inbox. Mail is put there when it is
+        # listed, or, once (D14), when it was read before and would be listed now. They leave by UID, after the reads are
+        # saved, so a stop at any point keeps every reply, and a refused change is tried again on the next run.
+        held, where = set(state.get('archive', [])), []  # where: (folder, UID, Message-ID) of each mail looked at
+        earlier = archive and not state.get('archived_earlier')
         with reach(connect, host, options) as box:
             box.login(options['user'], password)
             if archive and 'X-GM-EXT-1' not in box.capabilities:  # a delete or a move elsewhere could lose mail: Gmail's labels only
                 raise errors.Oops(ARCHIVE_GMAIL_ONLY)
             for folder in mail_folders():
-                # A folder the server does not have answers NO and is passed over. It is opened to write only to archive.
-                if box.select(imap_folder(folder), readonly=not archive)[0] != 'OK':
+                # A folder the server does not have answers NO and is passed over. Reading opens it read-only.
+                if box.select(imap_folder(folder), readonly=True)[0] != 'OK':
                     if missing is not None:  # a typo in FDB_IMAP_FOLDERS would otherwise read nothing without a word
                         missing.append(folder)
                     continue
@@ -396,32 +410,39 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                 # downloaded again. Nothing that came before a letter is an answer to it.
                 status, found_ids = box.search(None, 'SINCE', imap_day(first)) if sent else ('OK', [b''])
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
-                wanted, done = [], []  # done: the UIDs to archive, each mail listed now or about a request and read before
+                wanted = []
                 for start in range(0, len(numbers), 500):
                     for item in box.fetch(b','.join(numbers[start:start + 500]), '(' + 'UID ' * archive + 'INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES TO CC DELIVERED-TO)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '), archive)
-                            read_before = (head['Message-ID'] or '').strip() in seen
+                            ident = (head['Message-ID'] or '').strip()
+                            again = earlier and ident in seen and ident not in held  # read before: looked at again once, to archive it
+                            pick = match_header(head['From'], head['Subject'], ident, time.mktime(arrived) if arrived else None, thread_of(head), thread_of(head, RECIPIENTS, ', '), again)
                         except Exception:
                             continue
-                        uid = (re.findall(rb'\bUID (\d+)', item[0]) or [None])[0]
-                        if pick and read_before:  # only seen again when archiving: an earlier run read it, or failed to archive it
-                            if pick[0] or pick[2]:
-                                done.append(uid)
-                        elif pick:
-                            wanted.append((pick, item[0].split()[0], uid))
-                for pick, number, uid in wanted:
+                        if archive and ident:
+                            where.append((folder, (re.findall(rb'\bUID (\d+)', item[0]) or [b''])[0].decode(), ident))
+                        if pick:
+                            wanted.append((pick, item[0].split()[0], ident, again))
+                for pick, number, ident, again in wanted:
                     raw = next((item[1] for item in box.fetch(number, '(BODY.PEEK[])')[1] if isinstance(item, tuple)), None)
-                    if raw is not None and consume(pick, raw):
-                        done.append(uid)
-                done = [uid.decode() for uid in done if uid]
-                # One command after the reads, by UID: Gmail drops the Inbox label and the mail stays in All Mail. A failure
-                # keeps what was read, and the next run archives it (it is then read before).
-                if done and box.uid('STORE', ','.join(done), '-X-GM-LABELS', '(\\Inbox)')[0] != 'OK':
-                    raise errors.Oops('Gmail did not archive the mail just read in ' + folder + '. It is still in your inbox; the next run tries again.')
+                    if raw is not None and (listable(pick, raw) if again else consume(pick, raw)) and archive and ident:
+                        held.add(ident)
+            if archive:
+                held &= {ident for _, _, ident in where}  # one no longer in a folder read has left the inbox already
+                state.update(archive=sorted(held), archived_earlier=True, read=sorted(seen))
+                storage.save(state)  # the reads are kept before the mailbox changes
+                for folder in dict.fromkeys(name for name, _, _ in where):
+                    done = {uid: ident for name, uid, ident in where if name == folder and uid and ident in held}
+                    if not done:
+                        continue
+                    # By UID, in one command: Gmail drops the Inbox label (in every folder at once) and the mail stays in All Mail.
+                    if box.select(imap_folder(folder))[0] != 'OK' or box.uid('STORE', ','.join(done), '-X-GM-LABELS', '(\\Inbox)')[0] != 'OK':
+                        raise errors.Oops('Gmail did not archive the mail just read in ' + folder + '. It is still in your inbox; the next run tries again.')
+                    held -= set(done.values())
+                    state['archive'] = sorted(held)
     except ssl.SSLCertVerificationError:
         raise errors.Oops(mailsettings.CERT_HELP) from None
     except imaplib.IMAP4.error as problem:

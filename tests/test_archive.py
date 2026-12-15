@@ -5,7 +5,7 @@ import os
 import re
 from unittest import mock
 
-from fuck_data_brokers import clock, errors, inbound
+from fuck_data_brokers import clock, errors, inbound, storage
 
 from . import test_inbox
 from .support import FdbCase
@@ -14,9 +14,12 @@ from .support import FdbCase
 class ArchiveTests(FdbCase):
     raw_mail = test_inbox.InboxTests.raw_mail
 
-    def gmail(self, messages, capabilities=('IMAP4REV1', 'X-GM-EXT-1'), store='OK'):
-        """A stand-in Gmail mailbox: `messages` maps a sequence number to raw mail; its UID is 100 more."""
-        calls = []
+    def gmail(self, messages, capabilities=('IMAP4REV1', 'X-GM-EXT-1'), store='OK', folders=None):
+        """A stand-in Gmail mailbox: `messages` maps a sequence number to raw mail; its UID is 100 more. `folders` maps
+        a folder name to such a map instead; `store` is the answer to each STORE, or one answer for all of them."""
+        calls, open_folder, answers = [], [], list(store) if isinstance(store, (list, tuple)) else None
+        folders = folders or {'INBOX': messages}
+        mail = lambda: folders[open_folder[-1]]
 
         class Mailbox:
             def __init__(self, host, ssl_context=None):
@@ -33,25 +36,26 @@ class ArchiveTests(FdbCase):
 
             def select(self, folder, readonly=False):
                 calls.append(('select', folder, readonly))
+                open_folder.append(folder)
                 return 'OK', [b'1']
 
             def search(self, charset, *criteria):
-                return 'OK', [b' '.join(sorted(messages))]
+                return 'OK', [b' '.join(sorted(mail()))]
 
             def fetch(self, number, what):
                 calls.append(('fetch', number, what))
                 if 'HEADER.FIELDS' in what:
                     items = []
                     for n in number.split(b','):
-                        head = re.split(rb'\r?\n\r?\n', messages[n], maxsplit=1)[0] + b'\r\n\r\n'
+                        head = re.split(rb'\r?\n\r?\n', mail()[n], maxsplit=1)[0] + b'\r\n\r\n'
                         uid = b'UID ' + str(100 + int(n)).encode() + b' ' if what.startswith('(UID') else b''
                         items += [(n + b' (' + uid + b'INTERNALDATE ' + imaplib.Time2Internaldate(clock.now()).encode() + b' BODY[HEADER.FIELDS (FROM)] {1}', head), b')']
                     return 'OK', items
-                return 'OK', [(b'x', messages[number]), b')']
+                return 'OK', [(b'x', mail()[number]), b')']
 
             def uid(self, command, *args):
                 calls.append(('uid', command) + args)
-                return store, [b'']
+                return (answers.pop(0) if answers is not None else store), [b'']
 
         return Mailbox, calls
 
@@ -81,7 +85,12 @@ class ArchiveTests(FdbCase):
         self.assertEqual(stores[0][1], 'STORE')
         self.assertEqual(sorted(stores[0][2].split(',')), ['101', '102', '104'], 'not mail about something else, read before or not')
         self.assertEqual(stores[0][3:], ('-X-GM-LABELS', '(\\Inbox)'), 'archived, never deleted')
-        self.assertNotIn(('fetch', b'4', '(BODY.PEEK[])'), calls, 'mail read before is not downloaded again')
+        self.assertIn(('select', 'INBOX', True), calls, 'read read-only; opened to write only to archive')
+        # The next run: nothing is downloaded again, and nothing is archived again (also a mail moved back by hand).
+        Mailbox, calls = self.gmail(messages)
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes'}):
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
+        self.assertFalse([c for c in calls if c[0] == 'uid' or c[2:] == ('(BODY.PEEK[])',)])
 
     def test_off_by_default_the_folder_is_only_looked_at(self):
         request, messages = self.mailbox()
@@ -111,6 +120,62 @@ class ArchiveTests(FdbCase):
             self.assertEqual(len(inbound.take_unshown(self.state)), 2, 'still shown')
             Mailbox, calls = self.gmail(messages)
             self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [], 'read once')
-        # Mail read before is matched by today's header rules: 102 came only by the domain rule, which takes open requests,
-        # and its request is done now, so it stays (a known limit). The two that name the request leave the inbox.
-        self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '104'])
+        # The saved list names each one, also 102, whose header alone no longer names the request (it is done now).
+        self.assertEqual(sorted([c for c in calls if c[0] == 'uid'][0][2].split(',')), ['101', '102', '104'])
+        self.assertEqual(self.state['archive'], [])
+
+    def bounce(self, sender, subject, to, ident, copy=''):
+        """A delivery failure for mail sent to `to`, with `copy` as the header lines of the mail it returns."""
+        return ('From: ' + sender + '\nSubject: ' + subject + '\nMessage-ID: ' + ident + '\nMIME-Version: 1.0\n'
+                'Content-Type: multipart/report; report-type=delivery-status; boundary="b"\n\n'
+                '--b\nContent-Type: text/plain\n\nYour message to ' + to + ' could not be delivered: the address does not exist.\n'
+                '--b\nContent-Type: message/delivery-status\n\nFinal-Recipient: rfc822; ' + to + '\nAction: failed\nStatus: 5.1.1\n'
+                '--b\nContent-Type: text/rfc822-headers\n\n' + (copy or 'To: ' + to + '\nSubject: Your order\n') + '--b--\n').encode()
+
+    def test_a_bounce_of_other_mail_from_the_brokers_server_stays_new_or_read_before(self):
+        # R1.1: mail you sent to another address of the broker bounced. It is not about the request and is not listed.
+        request = self.sent_request('california')
+        domain = self.state['brokers'][request['broker']]['email'].split('@')[1]
+        messages = {n: self.bounce('mailer-daemon@' + domain, 'Undelivered Mail Returned to Sender', 'orders@' + domain, '<' + name + '@bounce.example>')
+                    for n, name in ((b'1', 'new'), (b'2', 'earlier'))}
+        self.state['read'] = ['<earlier@bounce.example>']
+        Mailbox, calls = self.gmail(messages)
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes'}):
+            self.assertEqual(inbound.inbox(self.state, 'app-password-for-test', Mailbox), [])
+            Mailbox, again = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertFalse([c for c in calls + again if c[0] == 'uid'])
+
+    def test_a_listed_bounce_that_names_the_request_only_inside_leaves_the_inbox_after_a_refusal_and_once_read_before(self):
+        # R1.2: your provider's bounce, with a plain subject; the reference is only in the copy of your letter it returns.
+        request = self.sent_request('california')
+        to = self.state['brokers'][request['broker']]['email']
+        copy = 'To: ' + to + '\nSubject: ' + request['subject'] + '\n'
+        messages = {b'1': self.bounce('Mail Delivery Subsystem <mailer-daemon@mail.example.net>', 'Delivery Status Notification (Failure)', to, '<now@bounce.example>', copy)}
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes'}):
+            Mailbox, calls = self.gmail(messages, store='NO')
+            with self.assertRaises(errors.Oops):
+                inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+            self.assertEqual(len(inbound.take_unshown(self.state)), 1, 'listed')
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+            self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'], 'tried again')
+            # The same mail read by a run before archiving was set leaves the inbox on the first run with it.
+            self.state.pop('archived_earlier')
+            Mailbox, calls = self.gmail(messages)
+            inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        self.assertEqual([c[2] for c in calls if c[0] == 'uid'], ['101'])
+
+    def test_what_was_read_is_saved_before_any_folder_changes(self):
+        # R1.3: Gmail archives the reply in the first folder and refuses in the second. The reply is on record.
+        request, messages = self.mailbox()
+        folders = {'INBOX': {b'1': messages[b'1']}, 'Brokers': {b'2': messages[b'2']}}
+        Mailbox, calls = self.gmail(None, store=['OK', 'NO'], folders=folders)
+        with mock.patch.dict(os.environ, {'FDB_IMAP_HOST': 'imap.example.com', 'FDB_IMAP_ARCHIVE': 'yes', 'FDB_IMAP_FOLDERS': 'INBOX,Brokers'}):
+            with self.assertRaises(errors.Oops):
+                inbound.inbox(self.state, 'app-password-for-test', Mailbox)
+        saved = storage.load()
+        self.assertEqual(saved['requests'][request['ref']]['state'], 'done')
+        self.assertEqual(len(saved['unshown']), 2, 'both still shown by the next command')
+        self.assertIn('<acted@example.com>', saved['read'])
+        self.assertEqual([c[1] for c in calls if c[0] == 'select'], ['INBOX', 'Brokers', 'INBOX', 'Brokers'])
