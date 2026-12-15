@@ -82,7 +82,8 @@ class Graph:
                     raise ValueError()
                 arrived = date.timestamp()
                 url = '/v1.0/me/messages/' + mailapi.message_id(item['id']) + '/$value'
-                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived,
+                # Graph lists no In-Reply-To or References, so a reply is matched by its subject or domain here.
+                yield (sender, item.get('subject'), item.get('internetMessageId'), arrived, '',
                        lambda url=url: mailapi.request(self.host, url, self.headers, raw=True, limit=16 * 1024 * 1024))
             link = page.get('@odata.nextLink')
             if not link:

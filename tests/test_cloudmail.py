@@ -145,6 +145,21 @@ class GraphTests(FdbCase):
         self.assertEqual(storage.load()['requests'][letters[0]['ref']]['sent_ids'], [message['Message-ID']])
         self.assertEqual([item['ref'] for item in records.unsent(self.state)], [letters[1]['ref']])
 
+    def test_gmail_finds_a_reply_in_the_thread_of_a_letter_by_its_headers(self):
+        letter = self.sent_request()
+        letter['sent_ids'] = ['<letter-one@example.com>']
+        mailsettings.save({'transport': 'gmail', 'client_id': 'desktop', 'email': 'avery@example.com'})
+        raw = (b'From: agent@contractor.example\r\nSubject: Your data\r\nMessage-ID: <reply>\r\nIn-Reply-To: <letter-one@example.com>\r\n\r\n'
+               b'We have deleted your record.')
+        head = {'internalDate': '1780000000000', 'payload': {'headers': [
+            {'name': 'From', 'value': 'agent@contractor.example'}, {'name': 'Subject', 'value': 'Your data'}, {'name': 'Message-ID', 'value': '<reply>'},
+            {'name': 'In-Reply-To', 'value': '<letter-one@example.com>'}]}}
+        results = [{'emailAddress': 'avery@example.com'}, {'messages': [{'id': 'one'}]}, head, {'raw': gmail.encoded(raw)}]
+        with mock.patch.dict(os.environ, {'FDB_GMAIL_ACCESS_TOKEN': 'fake'}), mock.patch.object(mailapi, 'request', side_effect=results) as api:
+            self.assertEqual([r['kind'] for r in inbound.inbox(self.state)], ['done'])
+        self.assertIn('metadataHeaders=In-Reply-To', api.call_args_list[2].args[1])
+        self.assertEqual(letter['state'], 'done')
+
     def test_inbox_paginates_and_fetches_only_candidates_with_sender_checks(self):
         letter = self.sent_request()
         ref = letter['ref']

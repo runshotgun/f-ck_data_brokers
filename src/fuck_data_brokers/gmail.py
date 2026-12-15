@@ -109,7 +109,7 @@ class Gmail:
     @mailapi.message_list
     def messages(self, since):
         query = {'labelIds': 'INBOX', 'q': 'after:' + str(max(0, int(since))), 'maxResults': 100}
-        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID']}, doseq=True)
+        metadata = urlencode({'format': 'metadata', 'metadataHeaders': ['From', 'Subject', 'Message-ID', 'In-Reply-To', 'References']}, doseq=True)
         visited = set()
         while True:
             page = mailapi.request(self.host, self.base + '/messages?' + urlencode(query), self.headers)
@@ -117,7 +117,8 @@ class Gmail:
                 path = self.base + '/messages/' + mailapi.message_id(item['id'])
                 head = mailapi.request(self.host, path + '?' + metadata, self.headers)
                 fields = {entry['name'].lower(): entry['value'] for entry in head['payload']['headers']}
-                yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000,
+                thread = ' '.join(filter(None, (fields.get('in-reply-to'), fields.get('references'))))  # the letters it answers
+                yield (fields.get('from'), fields.get('subject'), fields.get('message-id'), int(head['internalDate']) / 1000, thread,
                        lambda path=path: self.download(path))
             token = page.get('nextPageToken')
             if not token:

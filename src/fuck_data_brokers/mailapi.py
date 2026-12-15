@@ -18,10 +18,10 @@ def message_list(read):
     """Turn incomplete provider metadata into a brief error without exposing mail or sign-in data."""
     def checked(client, since):
         try:
-            for sender, subject, ident, arrived, download in read(client, since):
-                if not all(value is None or isinstance(value, str) for value in (sender, subject, ident)):
+            for sender, subject, ident, arrived, thread, download in read(client, since):
+                if not all(value is None or isinstance(value, str) for value in (sender, subject, ident, thread)):
                     raise ValueError()
-                yield sender, subject, ident, arrived, download
+                yield sender, subject, ident, arrived, thread or '', download
         except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
             raise errors.Oops('Unexpected message details from ' + client.host + '. Stopped reading mail.') from None
     return checked

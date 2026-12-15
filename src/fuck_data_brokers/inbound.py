@@ -93,6 +93,18 @@ def carries_sent_id(request, full):
     return any(ident.strip('<> ').lower() in full for ident in request.get('sent_ids') or () if ident.strip('<> '))
 
 
+def thread_ids(*values):
+    """The message IDs a mail says it answers, from its In-Reply-To and References lines: lower case, no angle brackets."""
+    return {ident.lower() for value in values for ident in re.findall(r'<([^<>\s]+)>', str(value or ''))}
+
+
+def answers_letter(request, ids):
+    """Whether a mail names one of the request's letters as the mail it answers. Mail programs write this on a reply by
+    themselves, also when the broker forwards the letter to a colleague or a contractor at another domain. Only your
+    provider, the broker's mail server and the people the broker passed the letter to ever saw that ID."""
+    return bool(ids) and any(ident.strip('<> ').lower() in ids for ident in request.get('sent_ids') or ())
+
+
 def fails_sender_checks(message):
     """Whether your mail provider found that a mail does not come from the domain it names. A provider writes what its
     checks found (SPF, DKIM, DMARC) at the top of each mail it takes in; only that top line is its own, a sender can add
@@ -154,6 +166,12 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
         ref = next((r for r in re.findall(r'req-[0-9a-f]{8}', full) if r in sent), '')
         if not ref and fallback:
             ref, how = fallback, 'domain'
+    # A reply in the thread of a letter is about that letter, whatever its subject and wherever it comes from. A reference
+    # in the subject is the sender's own choice, so it is kept when the two differ.
+    answered = next((r for r, request in sent.items() if answers_letter(request, thread_ids(message['In-Reply-To'], message['References']))), '')
+    if answered and how != 'subject':
+        ref = answered
+    threaded = bool(ref) and ref == answered
     if ident in seen or yours(profile, mine, sender):
         return None
     seen.add(ident)  # downloaded once, read once: a bounce of other mail, or of an old address, is not fetched again
@@ -174,7 +192,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
                 'meaning': 'This says your letter bounced, but it came from ' + (sender or 'an unknown address') + ', which is neither your own mail provider nor the broker, '
                            'and it does not carry the ID your letter went out with. Anyone can put "mailer-daemon" in front of their own domain, so I changed nothing. '
                            'If your letter really did not arrive, paste this with "reply".'}
-    if how == 'domain' and ref not in full and not (bounce and carries_sent_id(sent[ref], full)):
+    if how == 'domain' and ref not in full and not threaded and not (bounce and carries_sent_id(sent[ref], full)):
         return {'ref': ref, 'broker': broker['name'], 'kind': 'unconfirmed', 'reads_as': replies.classify(text), 'subject': addresses.printable(message['Subject'])[:200], 'answer': None,
                 'meaning': 'Mail came from ' + sender + ', the broker\'s own domain, but it does not name your request, so I changed nothing: it could be about something else, such as an account you hold with them. Read it yourself; if it answers your request, paste it with "reply".'}
     if forged and not bounce:
@@ -192,7 +210,7 @@ def read_message(state, profile, sent, mine, seen, ref, how, raw, fallback=None)
     # From the broker's own domain, or, where that domain is one anyone can sign up at, from the broker's own address only.
     home = addresses.email_domain(broker.get('email'))
     theirs = sender == (broker.get('email') or '').lower() or home not in SHARED_MAIL and addresses.plain_domain(sender) == home
-    if bounce or addresses.plain_domain(sender) and theirs:
+    if bounce or threaded or addresses.plain_domain(sender) and theirs:
         return replies.read_reply(state, ref, text)
     return {'ref': ref, 'broker': broker['name'], 'kind': 'stranger', 'answer': None, 'meaning': 'A reply came from ' + (sender or 'an unknown address') + ', which is not the broker\'s own address, so I changed nothing. Read it yourself; if it is theirs, paste it with "reply".'}
 
@@ -247,13 +265,17 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if domain and request['state'] not in CLOSED and domain not in SHARED_MAIL | {a.split('@')[-1] for a in mine}:
             domains.setdefault(domain, []).append(ref)
 
-    def match_header(sender, subject, ident, arrived):
+    def match_header(sender, subject, ident, arrived, thread=''):
         sender = addresses.sender(sender)
         if (ident or '').strip() in seen or yours(profile, mine, sender):
             return None
         ref = next((r for r in re.findall(r'req-[0-9a-f]{8}', str(subject).lower()) if r in sent), None)
         if ref:
             return ref, 'subject', None
+        ids = thread_ids(thread)  # a reply whose subject they changed still names the letter it answers
+        ref = next((r for r, request in sent.items() if answers_letter(request, ids)), None)
+        if ref:
+            return ref, 'thread', None
         refs = [r for r in domains.get(addresses.plain_domain(sender), []) if not arrived or arrived >= sent[r]['sent_at'] - clock.DAY]
         if sender.split('@')[0] in DAEMONS:
             return None, 'bounce', refs[0] if len(refs) == 1 else None
@@ -275,8 +297,8 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
         if settings.get('transport') in cloudmail.PROVIDERS:
             if sent:
                 client = cloudmail.connect(settings, interactive)
-                for sender, subject, ident, arrived, download in client.messages(first - clock.DAY):
-                    pick = match_header(sender, subject, ident, arrived)
+                for sender, subject, ident, arrived, thread, download in client.messages(first - clock.DAY):
+                    pick = match_header(sender, subject, ident, arrived, thread)
                     if pick:
                         consume(pick, download())
             return out
@@ -291,19 +313,20 @@ def inbox(state, password=None, connect=None, missing=None, interactive=False):
                     if missing is not None:  # a typo in FDB_IMAP_FOLDERS would otherwise read nothing without a word
                         missing.append(folder)
                     continue
-                # One search for everything since the first letter went out, and three header lines of each; the matching is
+                # One search for everything since the first letter went out, and five header lines of each; the matching is
                 # done here. Two requests to the server however many letters are out, and a message read before is not
                 # downloaded again. Nothing that came before a letter is an answer to it.
                 status, found_ids = box.search(None, 'SINCE', imap_day(first)) if sent else ('OK', [b''])
                 numbers = (found_ids[0] or b'').split() if status == 'OK' and found_ids else []
                 wanted = []
                 for start in range(0, len(numbers), 500):
-                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)])')[1]:
+                    for item in box.fetch(b','.join(numbers[start:start + 500]), '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)])')[1]:
                         if not isinstance(item, tuple):  # a server may slip another message's flag change in
                             continue
                         try:  # header lines no parser takes are passed over, and the rest still looked at
                             head, arrived = email.message_from_bytes(item[1], policy=email.policy.default), imaplib.Internaldate2tuple(item[0])
-                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None)
+                            pick = match_header(head['From'], head['Subject'], head['Message-ID'], time.mktime(arrived) if arrived else None,
+                                                str(head['In-Reply-To'] or '') + ' ' + str(head['References'] or ''))
                         except Exception:
                             continue
                         if pick:
